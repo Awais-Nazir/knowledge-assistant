@@ -50,3 +50,32 @@ async def delete_document(
 ):
     await document_service.delete(db, current_user, document_id)
     return SuccessResponse(message="Document deleted successfully")
+
+
+@router.get("/{document_id}/passages")
+async def document_passages(
+    document_id: uuid.UUID,
+    offset: int = Query(default=0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    from sqlalchemy import select
+    from app.models.chunk import DocumentChunk
+    from app.repositories.document_repo import document_repo
+    from app.core.exceptions import NotFoundError
+
+    document = await document_repo.get_by_id_and_user(db, document_id, current_user.id)
+    if not document:
+        raise NotFoundError("Document", document_id)
+    result = await db.execute(
+        select(DocumentChunk).where(
+            DocumentChunk.document_id == document_id,
+            DocumentChunk.user_id == current_user.id,
+        ).order_by(DocumentChunk.chunk_index).offset(offset).limit(21)
+    )
+    chunks = list(result.scalars().all())
+    return {
+        "name": document.original_name,
+        "passages": [{"id": str(c.id), "content": c.content} for c in chunks[:20]],
+        "next_offset": offset + 20 if len(chunks) > 20 else None,
+    }

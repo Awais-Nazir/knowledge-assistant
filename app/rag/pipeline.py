@@ -14,6 +14,7 @@ async def run_rag_pipeline(
     user_id: uuid.UUID,
     memory_summary: str | None = None,
     recent_messages: list[dict] | None = None,
+    citations: list[dict] | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Orchestrates the full RAG pipeline:
@@ -52,6 +53,14 @@ async def run_rag_pipeline(
 
     # map reranked results back to full chunk objects
     top_chunks: list[RetrievedChunk] = [candidates[r.index] for r in reranked]
+
+    if citations is not None:
+        citations.extend({
+            "chunk_id": str(chunk.chunk_id),
+            "document_name": chunk.metadata.get("original_name", "Document"),
+            "page_number": chunk.metadata.get("page_number"),
+            "content_preview": chunk.content,
+        } for chunk in top_chunks)
 
     # ── Stage 3: Prompt building ───────────────────────────
     system_prompt, user_prompt = build_prompt(

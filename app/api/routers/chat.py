@@ -1,4 +1,5 @@
 import uuid
+import logging
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
@@ -6,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
 from app.core.database import get_db
+from app.core.sse import encode_event
 from app.models.user import User
 from app.schemas.chat import (
     ChatRequest,
@@ -28,10 +30,13 @@ async def chat(
     stream = await chat_service.chat(db, current_user, data)
 
     async def event_stream():
-        async for token in stream:
-            # SSE format: data: <token>\n\n
-            yield f"data: {token}\n\n"
-        yield "data: [DONE]\n\n"
+        try:
+            async for event in stream:
+                yield encode_event(event)
+            yield 'data: {"type":"done"}\n\n'
+        except Exception:
+            logging.getLogger(__name__).exception("Chat stream failed")
+            yield 'data: {"type":"error","message":"The answer could not be completed. Please try again."}\n\n'
 
     return StreamingResponse(
         event_stream(),

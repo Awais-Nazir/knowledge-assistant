@@ -47,11 +47,11 @@ class ChatService:
         db: AsyncSession,
         user: User,
         data: ChatRequest,
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncGenerator[dict, None]:
         # get or create session
         session = await self.get_or_create_session(db, user, data.session_id)
         if data.session_id is None:
-            session.title = data.message[:50]
+            session.title = data.message.strip() if len(data.message.strip()) <= 70 else data.message[:71].rsplit(" ", 1)[0] + "…"
         await db.commit()
 
         # load conversation history
@@ -74,21 +74,25 @@ class ChatService:
         await db.commit()
 
         # run RAG pipeline — returns async generator
+        citations = []
         stream = await run_rag_pipeline(
             db=db,
             query=data.message,
             user_id=user.id,
             memory_summary=memory_summary,
             recent_messages=recent_messages,
+            citations=citations,
         )
 
         # collect full response while streaming
         full_response = []
 
         async def _stream_and_save():
+            yield {"type": "session", "session_id": str(session.id)}
+            yield {"type": "sources", "citations": citations}
             async for token in stream:
                 full_response.append(token)
-                yield token
+                yield {"type": "token", "content": token}
 
             # after streaming completes — save assistant message
             complete_response = "".join(full_response)
@@ -97,6 +101,7 @@ class ChatService:
                 session_id=session.id,
                 role="assistant",
                 content=complete_response,
+                citations=citations,
             )
 
             await db.commit()

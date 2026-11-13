@@ -6,7 +6,8 @@ based on the user's documents.
 Rules:
 - Only use information from the provided context to answer
 - If the context doesn't contain enough information, say so clearly
-- Always be accurate and cite which part of the context you used
+- Cite factual claims using exactly [Source N], where N is the provided source number. Never invent source numbers.
+- Quote source text exactly; distinguish paraphrases from direct quotes.
 - Be concise but complete in your answers"""
 
 
