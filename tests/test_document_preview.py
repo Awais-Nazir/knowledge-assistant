@@ -16,7 +16,7 @@ class PreviewAccessTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_preview_is_scoped_and_paginated(self):
         document_id, user_id = uuid.uuid4(), uuid.uuid4()
-        chunks = [SimpleNamespace(id=uuid.uuid4(), content=str(i)) for i in range(21)]
+        chunks = [SimpleNamespace(id=uuid.uuid4(), content=str(i), metadata_={"page_number": i + 1}, chunk_index=i) for i in range(21)]
         db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: chunks))))
         with patch("app.repositories.document_repo.document_repo.get_by_id_and_user", new=AsyncMock(return_value=SimpleNamespace(original_name="test.txt"))):
             result = await document_passages(document_id, 0, db, SimpleNamespace(id=user_id))

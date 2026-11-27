@@ -41,11 +41,14 @@ class OllamaLLM(BaseLLM):
                     ],
                 },
             ) as response:
+                response.raise_for_status()
                 import json
 
                 async for line in response.aiter_lines():
                     if line:
                         data = json.loads(line)
+                        if data.get("error"):
+                            raise RuntimeError("Answer provider failed")
                         token = data.get("message", {}).get("content", "")
                         if token:
                             yield token

@@ -1,86 +1,48 @@
+import io
 import re
 
 
-def semantic_chunk(
-    text: str,
-    max_chunk_size: int = 512,
-    overlap: int = 50,
-) -> list[str]:
-    """
-    Split text into semantically meaningful chunks.
-
-    Strategy:
-    1. Split on paragraph boundaries first (strongest signal)
-    2. If a paragraph is too long, split on sentence boundaries
-    3. Apply overlap between chunks to preserve context across boundaries
-    """
-    # normalise whitespace
-    text = re.sub(r"\n{3,}", "\n\n", text.strip())
-
-    # split into paragraphs
-    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
-
+def semantic_chunk(text: str, max_chunk_size: int = 512, overlap: int = 50) -> list[str]:
+    if max_chunk_size < 1 or not 0 <= overlap < max_chunk_size:
+        raise ValueError("Invalid chunk size or overlap")
+    text = text.strip()
     chunks = []
-    current_chunk = ""
-
-    for paragraph in paragraphs:
-        # if adding this paragraph keeps us under the limit — add it
-        if len(current_chunk) + len(paragraph) < max_chunk_size:
-            current_chunk += (" " if current_chunk else "") + paragraph
-        else:
-            # save current chunk if it has content
-            if current_chunk:
-                chunks.append(current_chunk.strip())
-
-            # if the paragraph itself is too long — split by sentences
-            if len(paragraph) > max_chunk_size:
-                sentences = re.split(r"(?<=[.!?])\s+", paragraph)
-                sentence_chunk = ""
-                for sentence in sentences:
-                    if len(sentence_chunk) + len(sentence) < max_chunk_size:
-                        sentence_chunk += (" " if sentence_chunk else "") + sentence
-                    else:
-                        if sentence_chunk:
-                            chunks.append(sentence_chunk.strip())
-                        sentence_chunk = sentence
-                if sentence_chunk:
-                    current_chunk = sentence_chunk
-            else:
-                current_chunk = paragraph
-
-    if current_chunk:
-        chunks.append(current_chunk.strip())
-
-    # apply overlap — prepend tail of previous chunk to next chunk
-    if overlap > 0 and len(chunks) > 1:
-        overlapped = [chunks[0]]
-        for i in range(1, len(chunks)):
-            tail = chunks[i - 1][-overlap:]
-            overlapped.append(tail + " " + chunks[i])
-        return overlapped
-
+    start = 0
+    while start < len(text):
+        end = min(start + max_chunk_size, len(text))
+        if end < len(text):
+            boundary = max(text.rfind("\n", start + max_chunk_size // 2, end), text.rfind(" ", start + max_chunk_size // 2, end))
+            if boundary > start:
+                end = boundary
+        part = text[start:end].strip()
+        if part:
+            chunks.append(part)
+        if end == len(text):
+            break
+        start = max(start + 1, end - overlap)
     return chunks
 
 
-def extract_text_from_file(content: bytes, mime_type: str) -> str:
-    """Extract raw text from uploaded file bytes."""
-    if mime_type == "text/plain":
-        return content.decode("utf-8", errors="ignore")
-
-    elif mime_type == "application/pdf":
-        import io
-
+def extract_sections(content: bytes, mime_type: str, max_pdf_pages: int = 500) -> list[tuple[int | None, str]]:
+    if mime_type == "application/pdf":
         from pypdf import PdfReader
-
         reader = PdfReader(io.BytesIO(content))
-        return "\n\n".join(page.extract_text() or "" for page in reader.pages)
-
-    elif "wordprocessingml" in mime_type:
-        import io
-
+        if reader.is_encrypted:
+            raise ValueError("Password-protected PDFs are not supported. Upload an unlocked copy.")
+        if len(reader.pages) > max_pdf_pages:
+            raise ValueError(f"PDF exceeds the {max_pdf_pages}-page limit.")
+        return [(number, page.extract_text() or "") for number, page in enumerate(reader.pages, 1)]
+    if mime_type == "text/plain":
+        return [(None, content.decode("utf-8", errors="replace"))]
+    if "wordprocessingml" in mime_type:
         from docx import Document
+        document = Document(io.BytesIO(content))
+        paragraphs = [p.text for p in document.paragraphs if p.text.strip()]
+        for table in document.tables:
+            paragraphs.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+        return [(None, "\n\n".join(paragraphs))]
+    raise ValueError("Unsupported document format")
 
-        doc = Document(io.BytesIO(content))
-        return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
 
-    return ""
+def extract_text_from_file(content: bytes, mime_type: str) -> str:
+    return "\n\n".join(text for _, text in extract_sections(content, mime_type))

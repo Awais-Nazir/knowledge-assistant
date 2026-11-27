@@ -36,8 +36,15 @@ class DocumentService:
                 allowed_types=list(ALLOWED_MIME_TYPES.keys()),
             )
 
+        from sqlalchemy import select, func
+        from app.models.document import Document
+        from app.core.exceptions import ValidationError
+        await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+        count = await db.scalar(select(func.count(Document.id)).where(Document.user_id == user.id))
+        if count >= settings.MAX_DOCUMENTS_PER_USER:
+            raise ValidationError(f"Workspace limit reached ({settings.MAX_DOCUMENTS_PER_USER} documents).")
         # read file into memory
-        file_bytes = await file.read()
+        file_bytes = await file.read(settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024 + 1)
 
         # validate file size
         max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
@@ -69,6 +76,7 @@ class DocumentService:
         # trigger background processing job
         from app.workers.embedding_tasks import process_document
 
+        await db.commit()
         process_document.delay(str(document.id))
 
         return DocumentResponse.model_validate(document)

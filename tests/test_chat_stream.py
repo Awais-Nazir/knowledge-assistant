@@ -12,7 +12,7 @@ class ChatStreamingTests(unittest.IsolatedAsyncioTestCase):
         service = ChatService()
         session = SimpleNamespace(id=uuid.uuid4(), title="New conversation")
         service.get_or_create_session = AsyncMock(return_value=session)
-        db = SimpleNamespace(commit=AsyncMock())
+        db = SimpleNamespace(commit=AsyncMock(), execute=AsyncMock(return_value=SimpleNamespace(first=lambda: (1,))))
         source = {"chunk_id": "1", "document_name": "notes.txt", "page_number": None, "content_preview": "Original passage"}
 
         async def pipeline(**kwargs):

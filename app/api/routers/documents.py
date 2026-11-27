@@ -76,6 +76,6 @@ async def document_passages(
     chunks = list(result.scalars().all())
     return {
         "name": document.original_name,
-        "passages": [{"id": str(c.id), "content": c.content} for c in chunks[:20]],
+        "passages": [{"id": str(c.id), "content": c.content, "page_number": c.metadata_.get("page_number"), "chunk_index": c.chunk_index} for c in chunks[:20]],
         "next_offset": offset + 20 if len(chunks) > 20 else None,
     }

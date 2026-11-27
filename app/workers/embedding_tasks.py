@@ -15,7 +15,7 @@ def process_document(self, document_id: str):
 
         from app.core.config import settings
         from app.models.document import DocumentStatus
-        from app.rag.chunker import extract_text_from_file, semantic_chunk
+        from app.rag.chunker import extract_sections, semantic_chunk
         from app.rag.factory import get_embedder
         from app.repositories.chunk_repo import chunk_repo
         from app.repositories.document_repo import document_repo
@@ -42,17 +42,24 @@ def process_document(self, document_id: str):
                 with open(file_path, "rb") as f:
                     file_bytes = f.read()
 
-                # extract text
-                text = extract_text_from_file(file_bytes, document.mime_type)
-                if not text.strip():
-                    raise ValueError("No text could be extracted from file")
-
-                # chunk text
-                chunks = semantic_chunk(text)
+                sections = extract_sections(file_bytes, document.mime_type, settings.MAX_PDF_PAGES)
+                page_chunks = [(page, chunk) for page, text in sections for chunk in semantic_chunk(text)]
+                if not page_chunks:
+                    raise ValueError("No searchable text found. Scanned PDFs require OCR before upload.")
+                if len(page_chunks) > settings.MAX_DOCUMENT_CHUNKS:
+                    raise ValueError("Document contains too much text. Split it into smaller files.")
+                chunks = [chunk for _, chunk in page_chunks]
 
                 # embed chunks
                 embedder = get_embedder()
-                vectors = await embedder.embed(chunks)
+                vectors = []
+                for offset in range(0, len(chunks), 64):
+                    vectors.extend(await embedder.embed(chunks[offset:offset + 64]))
+                if len(vectors) != len(chunks):
+                    raise ValueError("Embedding provider returned an incomplete result")
+                from sqlalchemy import delete
+                from app.models.chunk import DocumentChunk
+                await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
 
                 # store chunks in database
                 for i, (chunk_text, vector) in enumerate(zip(chunks, vectors)):
@@ -66,6 +73,7 @@ def process_document(self, document_id: str):
                         metadata_={
                             "original_name": document.original_name,
                             "chunk_index": i,
+                            "page_number": page_chunks[i][0],
                         },
                     )
 
@@ -78,6 +86,7 @@ def process_document(self, document_id: str):
                 await db.commit()
 
             except Exception as exc:
+                await db.rollback()
                 await document_repo.update_status(
                     db,
                     document,

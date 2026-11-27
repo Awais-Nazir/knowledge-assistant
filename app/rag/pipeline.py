@@ -15,6 +15,7 @@ async def run_rag_pipeline(
     memory_summary: str | None = None,
     recent_messages: list[dict] | None = None,
     citations: list[dict] | None = None,
+    document_ids: list[uuid.UUID] | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Orchestrates the full RAG pipeline:
@@ -35,6 +36,7 @@ async def run_rag_pipeline(
         query=query,
         user_id=user_id,
         top_k=20,
+        document_ids=document_ids,
     )
 
     if not candidates:
@@ -57,6 +59,8 @@ async def run_rag_pipeline(
     if citations is not None:
         citations.extend({
             "chunk_id": str(chunk.chunk_id),
+            "document_id": str(chunk.document_id),
+            "chunk_index": chunk.metadata.get("chunk_index"),
             "document_name": chunk.metadata.get("original_name", "Document"),
             "page_number": chunk.metadata.get("page_number"),
             "content_preview": chunk.content,

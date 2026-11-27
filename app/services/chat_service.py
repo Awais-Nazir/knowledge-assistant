@@ -48,6 +48,22 @@ class ChatService:
         user: User,
         data: ChatRequest,
     ) -> AsyncGenerator[dict, None]:
+        from app.repositories.document_repo import document_repo
+        from app.models.document import DocumentStatus
+        from app.core.exceptions import ValidationError
+        if data.document_ids:
+            if len(data.document_ids) > 20:
+                raise ValidationError("Choose at most 20 documents per question.")
+            for document_id in data.document_ids:
+                document = await document_repo.get_by_id_and_user(db, document_id, user.id)
+                if not document or document.status != DocumentStatus.READY:
+                    raise ValidationError("Choose documents from your library that are Ready.")
+        else:
+            from sqlalchemy import select
+            from app.models.document import Document
+            ready = await db.execute(select(Document.id).where(Document.user_id == user.id, Document.status == DocumentStatus.READY).limit(1))
+            if ready.first() is None:
+                raise ValidationError("Your library has no ready documents. Upload a file and wait for processing before asking a question.")
         # get or create session
         session = await self.get_or_create_session(db, user, data.session_id)
         if data.session_id is None:
@@ -82,6 +98,7 @@ class ChatService:
             memory_summary=memory_summary,
             recent_messages=recent_messages,
             citations=citations,
+            document_ids=data.document_ids,
         )
 
         # collect full response while streaming
@@ -96,6 +113,8 @@ class ChatService:
 
             # after streaming completes — save assistant message
             complete_response = "".join(full_response)
+            if not complete_response.strip():
+                raise ValueError("Answer provider returned no text")
             await chat_message_repo.create_message(
                 db,
                 session_id=session.id,

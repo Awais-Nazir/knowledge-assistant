@@ -11,12 +11,15 @@ class RenameSessionRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+    document_ids: list[uuid.UUID] | None = None
     session_id: uuid.UUID | None = None
 
 
 class CitationResponse(BaseModel):
     chunk_id: str
+    document_id: str | None = None
+    chunk_index: int | None = None
     document_name: str
     page_number: int | None = None
     content_preview: str

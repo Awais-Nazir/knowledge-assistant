@@ -42,7 +42,7 @@ class ChatSessionRepository(BaseRepository[ChatSession]):
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
-        return list(result.scalars().all()), total
+        return list(reversed(result.scalars().all())), total
 
 
 class ChatMessageRepository(BaseRepository[ChatMessage]):
@@ -55,10 +55,10 @@ class ChatMessageRepository(BaseRepository[ChatMessage]):
         result = await db.execute(
             select(ChatMessage)
             .where(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.created_at.asc())
+            .order_by(ChatMessage.created_at.desc())
             .limit(limit)
         )
-        return list(result.scalars().all())
+        return list(reversed(result.scalars().all()))
 
     async def create_message(
         self,
