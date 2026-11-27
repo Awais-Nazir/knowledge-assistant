@@ -16,43 +16,80 @@ class RetrievedChunk:
     score: float
 
 
+@dataclass(frozen=True, slots=True)
+class PrivateDocumentScope:
+    user_id: uuid.UUID
+    document_ids: tuple[uuid.UUID, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PublishedBotScope:
+    user_id: uuid.UUID
+    bot_id: uuid.UUID
+
+
 async def hybrid_retrieve(
     db: AsyncSession,
     embedder: BaseEmbedder,
     query: str,
-    user_id: uuid.UUID,
+    *,
+    scope: PrivateDocumentScope | PublishedBotScope,
     top_k: int = 20,
-    document_ids: list[uuid.UUID] | None = None,
 ) -> list[RetrievedChunk]:
-    """
-    Combines dense vector search with sparse BM25 keyword search.
-    Fuses results using Reciprocal Rank Fusion (RRF).
-    """
+    """Rank only ready documents in the explicitly selected retrieval scope."""
+    params = {"user_id": str(scope.user_id), "limit": top_k}
+    document_filter = "d.user_id = :user_id AND d.status = 'READY'"
+    published = isinstance(scope, PublishedBotScope)
+    if published:
+        params["bot_id"] = str(scope.bot_id)
+        document_filter += """
+            AND EXISTS (
+                SELECT 1 FROM bot_sources AS bs
+                WHERE bs.bot_id = :bot_id AND bs.user_id = d.user_id
+                  AND bs.document_id = d.id
+            )
+        """
+        if not await db.scalar(
+            text(
+                f"SELECT EXISTS (SELECT 1 FROM documents AS d WHERE {document_filter})"
+            ),
+            params,
+        ):
+            return []
+    elif scope.document_ids is not None:
+        if not scope.document_ids:
+            return []
+        document_filter += " AND d.id = ANY(CAST(:document_ids AS uuid[]))"
+        params["document_ids"] = [str(value) for value in scope.document_ids]
 
-    # ── 1. Dense retrieval — vector similarity search ──────
+    eligible_chunks = f"""
+        FROM document_chunks AS c
+        JOIN documents AS d ON d.id = c.document_id AND d.user_id = c.user_id
+        WHERE {document_filter} AND c.embedding IS NOT NULL
+    """
+    if published:
+        # Rank the bot's eligible vectors exactly. The global approximate index
+        # can otherwise return too few rows after filtering for a small bot.
+        dense_prefix = f"""
+            WITH bot_chunks AS MATERIALIZED (
+                SELECT c.id, c.document_id, c.content, c.metadata, c.embedding
+                {eligible_chunks}
+            )
+        """
+        dense_source = "FROM bot_chunks AS c"
+    else:
+        dense_prefix = ""
+        dense_source = eligible_chunks
+
     query_vector = await embedder.embed_query(query)
     vector_str = f"[{','.join(str(x) for x in query_vector)}]"
-
-    # PREVIOUSLY:
-    #  vector::vector
-    #  NOW:
-    #  1 - (embedding <=> CAST(:vector AS vector)) as score
-
-    scope = (
-        " AND document_id = ANY(CAST(:document_ids AS uuid[]))" if document_ids else ""
-    )
-    params = {"user_id": str(user_id), "limit": top_k}
-    if document_ids:
-        params["document_ids"] = [str(value) for value in document_ids]
-
     dense_results = await db.execute(
         text(f"""
-            SELECT id, document_id, content, metadata,
-                    1 - (embedding <=> CAST(:vector AS vector)) as score
-            FROM document_chunks
-            WHERE user_id = :user_id
-              AND embedding IS NOT NULL {scope}
-            ORDER BY embedding <=> CAST(:vector AS vector)
+            {dense_prefix}
+            SELECT c.id, c.document_id, c.content, c.metadata,
+                   1 - (c.embedding <=> CAST(:vector AS vector)) AS score
+            {dense_source}
+            ORDER BY c.embedding <=> CAST(:vector AS vector)
             LIMIT :limit
         """),
         {
@@ -62,17 +99,15 @@ async def hybrid_retrieve(
     )
     dense_rows = dense_results.fetchall()
 
-    # Bound sparse candidates in PostgreSQL; never load the entire library into Python.
     sparse_result = await db.execute(
         text(f"""
-        SELECT id, document_id, content, metadata,
+        SELECT c.id, c.document_id, c.content, c.metadata,
                ts_rank_cd(
-                   to_tsvector('simple', content), plainto_tsquery('simple', :query)
+                   to_tsvector('simple', c.content), plainto_tsquery('simple', :query)
                ) AS score
-        FROM document_chunks
-        WHERE user_id = :user_id AND embedding IS NOT NULL {scope}
-          AND to_tsvector('simple', content) @@ plainto_tsquery('simple', :query)
-        ORDER BY score DESC, id LIMIT :limit
+        {eligible_chunks}
+          AND to_tsvector('simple', c.content) @@ plainto_tsquery('simple', :query)
+        ORDER BY score DESC, c.id LIMIT :limit
     """),
         {**params, "query": query},
     )

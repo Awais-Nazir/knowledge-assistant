@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
 from app.models.user import User
+from app.rag.hybrid_retriever import PrivateDocumentScope
 from app.rag.pipeline import run_rag_pipeline
 from app.repositories.chat_repo import chat_message_repo, chat_session_repo
 from app.repositories.memory_repo import memory_repo
@@ -52,7 +53,9 @@ class ChatService:
         from app.models.document import DocumentStatus
         from app.repositories.document_repo import document_repo
 
-        if data.document_ids:
+        if data.document_ids is not None:
+            if not data.document_ids:
+                raise ValidationError("Choose at least one ready document.")
             if len(data.document_ids) > 20:
                 raise ValidationError("Choose at most 20 documents per question.")
             for document_id in data.document_ids:
@@ -114,11 +117,15 @@ class ChatService:
         stream = await run_rag_pipeline(
             db=db,
             query=data.message,
-            user_id=user.id,
+            scope=PrivateDocumentScope(
+                user_id=user.id,
+                document_ids=tuple(data.document_ids)
+                if data.document_ids is not None
+                else None,
+            ),
             memory_summary=memory_summary,
             recent_messages=recent_messages,
             citations=citations,
-            document_ids=data.document_ids,
         )
 
         # collect full response while streaming

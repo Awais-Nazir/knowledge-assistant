@@ -1,21 +1,25 @@
-import uuid
 from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.rag.factory import get_embedder, get_llm, get_reranker
-from app.rag.hybrid_retriever import RetrievedChunk, hybrid_retrieve
+from app.rag.hybrid_retriever import (
+    PrivateDocumentScope,
+    PublishedBotScope,
+    RetrievedChunk,
+    hybrid_retrieve,
+)
 from app.rag.prompt_builder import build_prompt
 
 
 async def run_rag_pipeline(
     db: AsyncSession,
     query: str,
-    user_id: uuid.UUID,
+    *,
+    scope: PrivateDocumentScope | PublishedBotScope,
     memory_summary: str | None = None,
     recent_messages: list[dict] | None = None,
     citations: list[dict] | None = None,
-    document_ids: list[uuid.UUID] | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Orchestrates the full RAG pipeline:
@@ -25,18 +29,13 @@ async def run_rag_pipeline(
     4. Streaming LLM generation
     """
 
-    embedder = get_embedder()
-    reranker = get_reranker()
-    llm = get_llm()
-
     # ── Stage 1: Hybrid retrieval ──────────────────────────
     candidates = await hybrid_retrieve(
         db=db,
-        embedder=embedder,
+        embedder=get_embedder(),
         query=query,
-        user_id=user_id,
+        scope=scope,
         top_k=20,
-        document_ids=document_ids,
     )
 
     if not candidates:
@@ -47,7 +46,7 @@ async def run_rag_pipeline(
         return _empty()
 
     # ── Stage 2: Reranking ─────────────────────────────────
-    reranked = await reranker.rerank(
+    reranked = await get_reranker().rerank(
         query=query,
         documents=[c.content for c in candidates],
         top_n=5,
@@ -73,12 +72,16 @@ async def run_rag_pipeline(
     system_prompt, user_prompt = build_prompt(
         query=query,
         chunks=top_chunks,
-        memory_summary=memory_summary,
-        recent_messages=recent_messages,
+        memory_summary=memory_summary
+        if isinstance(scope, PrivateDocumentScope)
+        else None,
+        recent_messages=recent_messages
+        if isinstance(scope, PrivateDocumentScope)
+        else None,
     )
 
     # ── Stage 4: Streaming generation ─────────────────────
-    return llm.generate(
+    return get_llm().generate(
         prompt=user_prompt,
         system=system_prompt,
     )

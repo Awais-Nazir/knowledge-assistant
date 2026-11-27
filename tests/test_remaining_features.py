@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from fastapi import BackgroundTasks
 from app.rag.chunker import extract_sections, semantic_chunk
-from app.rag.hybrid_retriever import hybrid_retrieve
+from app.rag.hybrid_retriever import PrivateDocumentScope, hybrid_retrieve
 from app.services.chat_service import ChatService
 from app.schemas.chat import ChatRequest
 from app.core.exceptions import ValidationError
@@ -47,7 +47,12 @@ class ScopeTests(unittest.IsolatedAsyncioTestCase):
     async def test_both_retrieval_queries_are_bounded_and_scoped(self):
         user_id, doc_id = uuid.uuid4(), uuid.uuid4()
         db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(fetchall=lambda: [])))
-        await hybrid_retrieve(db, SimpleNamespace(embed_query=AsyncMock(return_value=[0.1])), "policy changes", user_id, document_ids=[doc_id])
+        await hybrid_retrieve(
+            db,
+            SimpleNamespace(embed_query=AsyncMock(return_value=[0.1])),
+            "policy changes",
+            scope=PrivateDocumentScope(user_id, (doc_id,)),
+        )
         self.assertEqual(db.execute.await_count, 2)
         for call in db.execute.call_args_list:
             sql, params = call.args
