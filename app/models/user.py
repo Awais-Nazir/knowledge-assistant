@@ -25,6 +25,9 @@ class User(UUIDMixin, TimestampMixin, Base):
     )
     hashed_password: Mapped[str | None] = mapped_column(String(255))
     clerk_user_id: Mapped[str | None] = mapped_column(String(255))
+    plan: Mapped[str] = mapped_column(String(32), server_default="free")
+    plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    time_zone: Mapped[str] = mapped_column(String(64), server_default="UTC")
     full_name: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

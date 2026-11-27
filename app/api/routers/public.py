@@ -5,11 +5,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.core.plans import FREE_LIMITS, MAX_QUESTION_LENGTH
 from app.core.rate_limit import rate_limit
 from app.core.sse import encode_event
 from app.rag.factory import get_llm
 from app.rag.hybrid_retriever import RetrievedChunk
 from app.rag.prompt_builder import build_prompt
+from app.services.ai_usage import ai_usage_context
 
 router = APIRouter()
 SAMPLE_DOCUMENTS = [
@@ -40,11 +42,12 @@ SAMPLE_DOCUMENTS = [
 @router.get("/product-info")
 async def product_info():
     return {
-        "max_upload_size_mb": settings.MAX_UPLOAD_SIZE_MB,
-        "max_pdf_pages": settings.MAX_PDF_PAGES,
-        "max_documents": settings.MAX_DOCUMENTS_PER_USER,
+        "max_upload_size_mb": FREE_LIMITS.pdf_size_mb,
+        "max_pdf_pages": FREE_LIMITS.stored_pdf_pages,
+        "max_documents": FREE_LIMITS.stored_pdf_pages,
+        "max_uploads_per_day": FREE_LIMITS.uploads_per_day,
         "max_document_chunks": settings.MAX_DOCUMENT_CHUNKS,
-        "formats": ["PDF", "DOCX", "TXT"],
+        "formats": ["PDF"],
         "ocr_supported": False,
         "pricing": settings.PRICING_DESCRIPTION,
         "answer_provider": settings.LLM_PROVIDER,
@@ -60,7 +63,7 @@ async def product_info():
 
 
 class DemoRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=2000)
+    message: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
 
 
 @router.post("/demo")
@@ -96,10 +99,11 @@ async def demo(data: DemoRequest, request: Request):
             }
         )
         try:
-            async for token in get_llm().generate(
-                prompt=prompt, system=system, temperature=0.1
-            ):
-                yield encode_event({"type": "token", "content": token})
+            with ai_usage_context("public_demo"):
+                async for token in get_llm().generate(
+                    prompt=prompt, system=system, temperature=0.1
+                ):
+                    yield encode_event({"type": "token", "content": token})
             yield encode_event({"type": "done"})
         except Exception:
             yield encode_event(

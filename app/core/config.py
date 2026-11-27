@@ -1,8 +1,9 @@
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,10 +40,8 @@ class Settings(BaseSettings):
     # ── File Storage ───────────────────────────────────────
     STORAGE_BACKEND: str = "local"
     LOCAL_UPLOAD_DIR: str = "uploads"
-    MAX_UPLOAD_SIZE_MB: int = 50
     MAX_PDF_PAGES: int = 500
     MAX_DOCUMENT_CHUNKS: int = 5000
-    MAX_DOCUMENTS_PER_USER: int = 200
     PRICING_DESCRIPTION: str = (
         "Free preview. No payment required; workspace limits apply."
     )
@@ -61,6 +60,8 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = "openai"
     LLM_MODEL: str = "gpt-6-luna"
     RERANKER_PROVIDER: str = "flashrank"
+    AI_MONTHLY_BUDGET_USD: Decimal = Field(default=Decimal("95"), gt=0)
+    AI_DAILY_ACCOUNT_TOKENS: int = Field(default=300_000, gt=0)
 
     # ── API Keys ───────────────────────────────────────────
     OPENAI_API_KEY: str = ""

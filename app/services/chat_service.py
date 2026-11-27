@@ -1,3 +1,4 @@
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 
@@ -16,6 +17,7 @@ from app.schemas.chat import (
     SessionListResponse,
     SessionResponse,
 )
+from app.services.ai_usage import ai_usage_context
 
 # trigger memory summarisation after this many messages
 MEMORY_TRIGGER_COUNT = 10
@@ -155,8 +157,13 @@ class ChatService:
             # trigger memory if conversation is long enough
             all_messages = await chat_message_repo.get_session_messages(db, session.id)
             if len(all_messages) >= MEMORY_TRIGGER_COUNT:
-                await self._update_memory(db, session.id, user.id, all_messages)
-                await db.commit()
+                try:
+                    with ai_usage_context("chat_summary", user.id, user.time_zone):
+                        await self._update_memory(db, session.id, user.id, all_messages)
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    logging.getLogger(__name__).warning("Could not update chat memory")
 
         return _stream_and_save()
 

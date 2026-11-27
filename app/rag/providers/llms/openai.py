@@ -4,11 +4,16 @@ from openai import NOT_GIVEN, AsyncOpenAI
 
 from app.core.config import settings
 from app.rag.interfaces import BaseLLM
+from app.services.ai_usage import meter_openai
+
+MAX_ANSWER_TOKENS = 400
 
 
 class OpenAILLM(BaseLLM):
     def __init__(self, model: str = "gpt-6-luna"):
-        self.client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+        self.client = AsyncOpenAI(
+            api_key=settings.OPENAI_API_KEY, max_retries=0, timeout=60
+        )
         self.model = model
 
     async def generate(
@@ -18,18 +23,26 @@ class OpenAILLM(BaseLLM):
         temperature: float = 0.7,
     ) -> AsyncGenerator[str, None]:
         is_luna = self.model == "gpt-6-luna" or self.model.startswith("gpt-6-luna-")
-        stream = await self.client.chat.completions.create(
-            model=self.model,
-            temperature=temperature,
-            reasoning_effort="none" if is_luna else NOT_GIVEN,
-            max_completion_tokens=400 if is_luna else NOT_GIVEN,
-            stream=True,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-        )
-        async for chunk in stream:
-            delta = chunk.choices[0].delta.content
-            if delta is not None:
-                yield delta
+        async with meter_openai(
+            self.model, "chat", (system, prompt), max_output=MAX_ANSWER_TOKENS
+        ) as usage:
+            stream = await self.client.chat.completions.create(
+                model=self.model,
+                temperature=temperature,
+                reasoning_effort="none" if is_luna else NOT_GIVEN,
+                max_completion_tokens=MAX_ANSWER_TOKENS,
+                stream=True,
+                stream_options={"include_usage": True},
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            async with stream as chunks:
+                async for chunk in chunks:
+                    if chunk.usage is not None:
+                        usage.record(
+                            chunk.usage.prompt_tokens, chunk.usage.completion_tokens
+                        )
+                    if chunk.choices and chunk.choices[0].delta.content is not None:
+                        yield chunk.choices[0].delta.content

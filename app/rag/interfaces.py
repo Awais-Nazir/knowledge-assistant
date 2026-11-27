@@ -14,6 +14,9 @@ class RerankedChunk:
 
 
 class BaseEmbedder(ABC):
+    async def aclose(self) -> None:
+        """Release provider connections owned by a short-lived worker."""
+
     @abstractmethod
     async def embed(self, texts: list[str]) -> list[list[float]]:
         """

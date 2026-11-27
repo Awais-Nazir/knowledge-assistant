@@ -6,6 +6,10 @@ from app.rag.interfaces import BaseEmbedder, BaseLLM, BaseReranker
 
 @lru_cache(maxsize=1)
 def get_embedder() -> BaseEmbedder:
+    return create_embedder()
+
+
+def create_embedder() -> BaseEmbedder:
     match settings.EMBEDDER_PROVIDER:
         case "openai":
             from app.rag.providers.embedders.openai import OpenAIEmbedder

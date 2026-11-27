@@ -4,8 +4,6 @@ import hmac
 import json
 import logging
 import secrets
-import smtplib
-import ssl
 import uuid
 from email.message import EmailMessage
 
@@ -23,6 +21,7 @@ from app.core.rate_limit import rate_limit
 from app.core.security import hash_password, password_version
 from app.models.user import User
 from app.repositories.user_repo import refresh_token_repo, user_repo
+from app.services.email import send_email
 
 router = APIRouter(dependencies=[Depends(require_legacy_auth)])
 
@@ -59,12 +58,7 @@ def send_reset_email(email: str, token: str):
         "Ignore this email if you did not request it."
     )
     try:
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20) as smtp:
-            if settings.SMTP_STARTTLS:
-                smtp.starttls(context=ssl.create_default_context())
-            if settings.SMTP_USERNAME:
-                smtp.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
-            smtp.send_message(message)
+        send_email(message)
     except Exception:
         logging.getLogger(__name__).error("Password recovery email delivery failed")
 

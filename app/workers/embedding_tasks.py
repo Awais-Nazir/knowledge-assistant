@@ -7,6 +7,7 @@ def process_document(self, document_id: str):
 
     async def _process():
         import uuid
+        from contextlib import AsyncExitStack
 
         from sqlalchemy.ext.asyncio import (
             async_sessionmaker,
@@ -15,18 +16,25 @@ def process_document(self, document_id: str):
 
         from app.core.config import settings
         from app.models.document import DocumentStatus
+        from app.models.user import User
         from app.rag.chunker import extract_sections, semantic_chunk
-        from app.rag.factory import get_embedder
+        from app.rag.factory import create_embedder
         from app.repositories.chunk_repo import chunk_repo
         from app.repositories.document_repo import document_repo
+        from app.services.ai_usage import ai_usage_context
         from app.storage.local import get_storage
 
         engine = create_async_engine(settings.DATABASE_URL)
         SessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
 
-        async with SessionLocal() as db:
+        async with AsyncExitStack() as stack:
+            stack.push_async_callback(engine.dispose)
+            db = await stack.enter_async_context(SessionLocal())
             document = await document_repo.get_by_id(db, uuid.UUID(document_id))
-            if not document:
+            if not document or document.status in (
+                DocumentStatus.READY,
+                DocumentStatus.FAILED,
+            ):
                 return
 
             try:
@@ -43,8 +51,15 @@ def process_document(self, document_id: str):
                     file_bytes = f.read()
 
                 sections = extract_sections(
-                    file_bytes, document.mime_type, settings.MAX_PDF_PAGES
+                    file_bytes,
+                    document.mime_type,
+                    document.page_count or settings.MAX_PDF_PAGES,
                 )
+                if (
+                    document.page_count is None
+                    and document.mime_type == "application/pdf"
+                ):
+                    document.page_count = len(sections)
                 page_chunks = [
                     (page, chunk)
                     for page, text in sections
@@ -62,10 +77,22 @@ def process_document(self, document_id: str):
                 chunks = [chunk for _, chunk in page_chunks]
 
                 # embed chunks
-                embedder = get_embedder()
+                embedder = create_embedder()
+                stack.push_async_callback(embedder.aclose)
                 vectors = []
-                for offset in range(0, len(chunks), 64):
-                    vectors.extend(await embedder.embed(chunks[offset : offset + 64]))
+                owner = await db.get(User, document.user_id)
+                if owner is None:
+                    return
+                with ai_usage_context(
+                    "document_ingestion",
+                    owner.id,
+                    owner.time_zone,
+                    sessions=SessionLocal,
+                ):
+                    for offset in range(0, len(chunks), 64):
+                        vectors.extend(
+                            await embedder.embed(chunks[offset : offset + 64])
+                        )
                 if len(vectors) != len(chunks):
                     raise ValueError("Embedding provider returned an incomplete result")
                 from sqlalchemy import delete
@@ -104,15 +131,21 @@ def process_document(self, document_id: str):
 
             except Exception as exc:
                 await db.rollback()
+                if self.request.retries < self.max_retries:
+                    # Keep the page reservation through transient worker retries.
+                    raise self.retry(exc=exc, countdown=60)
+                document = await document_repo.get_by_id(db, uuid.UUID(document_id))
+                if not document:
+                    return
                 await document_repo.update_status(
                     db,
                     document,
                     DocumentStatus.FAILED,
-                    error_message=str(exc),
+                    error_message=(
+                        "Document processing failed. Remove the file and try again."
+                    ),
                 )
                 await db.commit()
-                raise self.retry(exc=exc, countdown=60)
-
-        await engine.dispose()
+                raise
 
     asyncio.run(_process())

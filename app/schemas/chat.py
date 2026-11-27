@@ -4,6 +4,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, StringConstraints
 
+from app.core.plans import MAX_QUESTION_LENGTH
+
 
 class RenameSessionRequest(BaseModel):
     title: Annotated[
@@ -13,7 +15,10 @@ class RenameSessionRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_LENGTH
+        ),
     ]
     document_ids: list[uuid.UUID] | None = None
     session_id: uuid.UUID | None = None

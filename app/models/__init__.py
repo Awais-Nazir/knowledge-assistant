@@ -3,6 +3,7 @@ from app.models.chat import ChatMessage, ChatSession
 from app.models.chunk import DocumentChunk
 from app.models.document import Document, DocumentStatus
 from app.models.memory import ConversationMemory
+from app.models.usage import UsageEvent
 from app.models.user import RefreshToken, User
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
     "Document",
     "DocumentStatus",
     "ConversationMemory",
+    "UsageEvent",
     "RefreshToken",
     "User",
 ]

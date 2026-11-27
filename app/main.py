@@ -12,6 +12,7 @@ from app.api.routers.documents import router as documents_router
 from app.api.routers.health import router as health_router
 from app.api.routers.public import router as public_router
 from app.api.routers.recovery import router as recovery_router
+from app.api.routers.usage import router as usage_router
 from app.core.config import settings
 from app.core.database import engine
 from app.core.exceptions import AppException
@@ -100,3 +101,4 @@ app.include_router(auth_router, prefix="/api/v1")
 app.include_router(legacy_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
+app.include_router(usage_router, prefix="/api/v1")

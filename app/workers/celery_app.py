@@ -6,7 +6,7 @@ celery_app = Celery(
     "knowledge_assistant",
     broker=settings.CELERY_BROKER_URL,
     backend=settings.CELERY_RESULT_BACKEND,
-    include=["app.workers.embedding_tasks"],
+    include=["app.workers.embedding_tasks", "app.workers.usage_tasks"],
 )
 
 celery_app.conf.update(

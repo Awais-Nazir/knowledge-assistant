@@ -54,6 +54,7 @@ class Document(UUIDMixin, TimestampMixin, Base):
         Integer,
         nullable=False,
     )
+    page_count: Mapped[int | None] = mapped_column(Integer)
     storage_path: Mapped[str] = mapped_column(
         String(1024),
         nullable=False,
