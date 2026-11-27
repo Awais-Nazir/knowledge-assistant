@@ -1,0 +1,66 @@
+import uuid
+
+from sqlalchemy import (
+    Boolean,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, TimestampMixin, UUIDMixin
+
+
+class Bot(UUIDMixin, TimestampMixin, Base):
+    __tablename__ = "bots"
+    __table_args__ = (
+        UniqueConstraint("user_id", "id", name="uq_bots_user_id_id"),
+        UniqueConstraint("public_id", name="uq_bots_public_id"),
+        UniqueConstraint("hosted_slug", name="uq_bots_hosted_slug"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE")
+    )
+    public_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), server_default=text("gen_random_uuid()")
+    )
+    hosted_slug: Mapped[str | None] = mapped_column(String(128))
+    greeting: Mapped[str | None] = mapped_column(Text)
+    colors: Mapped[dict[str, str]] = mapped_column(JSONB, server_default=text("'{}'"))
+    fallback_message: Mapped[str | None] = mapped_column(Text)
+    allowed_domain: Mapped[str | None] = mapped_column(String(253))
+    is_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    hosted_link_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false")
+    )
+    widget_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+
+
+class BotSource(Base):
+    __tablename__ = "bot_sources"
+    __table_args__ = (
+        # Both foreign keys include the owner, so a cross-workspace link cannot exist.
+        ForeignKeyConstraint(
+            ["user_id", "bot_id"],
+            ["bots.user_id", "bots.id"],
+            name="fk_bot_sources_owned_bot",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["user_id", "document_id"],
+            ["documents.user_id", "documents.id"],
+            name="fk_bot_sources_owned_document",
+            ondelete="CASCADE",
+        ),
+        Index("ix_bot_sources_user_id_document_id", "user_id", "document_id"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)

@@ -14,6 +14,7 @@ from app.core.security import (
     password_version,
     verify_password,
 )
+from app.models.bot import Bot
 from app.repositories.user_repo import refresh_token_repo, user_repo
 from app.schemas.auth import (
     AccessTokenResponse,
@@ -49,6 +50,7 @@ class AuthService:
             role="user",
             is_active=True,
         )
+        db.add(Bot(user_id=user.id))
 
         return UserResponse.model_validate(user)
 
