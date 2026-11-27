@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import require_legacy_auth
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import AppException, ValidationError
@@ -23,7 +24,7 @@ from app.core.security import hash_password, password_version
 from app.models.user import User
 from app.repositories.user_repo import refresh_token_repo, user_repo
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_legacy_auth)])
 
 
 class ForgotRequest(BaseModel):
@@ -86,7 +87,7 @@ async def forgot_password(
     )
     await rate_limit("reset-email", data.email.lower(), 3, 3600)
     user = await user_repo.get_by_email(db, data.email)
-    if user and user.is_active:
+    if user and user.is_active and user.hashed_password:
         token = secrets.token_urlsafe(32)
         key = "password-reset:" + hashlib.sha256(token.encode()).hexdigest()
         async with Redis.from_url(settings.REDIS_URL) as redis:
@@ -126,6 +127,7 @@ async def reset_password(
     if (
         not user
         or not user.is_active
+        or not user.hashed_password
         or not hmac.compare_digest(
             payload["version"], password_version(user.hashed_password)
         )

@@ -1,5 +1,8 @@
 from functools import lru_cache
+from typing import Literal
+from urllib.parse import urlsplit
 
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +12,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # ── Application ────────────────────────────────────────
@@ -25,6 +29,10 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
 
     # ── Auth ───────────────────────────────────────────────
+    AUTH_PROVIDER: Literal["legacy", "clerk"] = "legacy"
+    CLERK_ISSUER_URL: str = ""
+    CLERK_SECRET_KEY: SecretStr = SecretStr("")
+    CLERK_AUTHORIZED_PARTIES: str = "http://localhost:3000"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
@@ -70,6 +78,34 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",")]
+
+    @property
+    def clerk_authorized_parties(self) -> list[str]:
+        return [
+            o.strip() for o in self.CLERK_AUTHORIZED_PARTIES.split(",") if o.strip()
+        ]
+
+    @model_validator(mode="after")
+    def validate_clerk_config(self) -> "Settings":
+        if self.AUTH_PROVIDER == "clerk":
+            issuer = urlsplit(self.CLERK_ISSUER_URL.rstrip("/"))
+            if (
+                issuer.scheme != "https"
+                or not issuer.hostname
+                or issuer.username is not None
+                or issuer.path
+                or issuer.query
+                or issuer.fragment
+            ):
+                raise ValueError("CLERK_ISSUER_URL must be the HTTPS Clerk origin")
+            if (
+                not self.CLERK_SECRET_KEY.get_secret_value()
+                or not self.clerk_authorized_parties
+            ):
+                raise ValueError(
+                    "Clerk requires its server secret and authorized origins"
+                )
+        return self
 
     @property
     def is_production(self) -> bool:

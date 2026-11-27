@@ -1,22 +1,33 @@
 import hmac
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import AuthenticationError
 from app.core.security import decode_token, password_version
 from app.models.user import User
+from app.services.clerk_auth import get_clerk_user
 
 security = HTTPBearer()
 
 
+def require_legacy_auth() -> None:
+    if settings.AUTH_PROVIDER != "legacy":
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> User:
+    if settings.AUTH_PROVIDER == "clerk":
+        return await get_clerk_user(request, db)
+
     token = credentials.credentials
     payload = decode_token(token, expected_type="access")
 
@@ -27,7 +38,7 @@ async def get_current_user(
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
-    if not user:
+    if not user or not user.hashed_password:
         raise AuthenticationError("User no longer exists")
 
     if not user.is_active:

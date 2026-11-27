@@ -49,7 +49,10 @@ async def product_info():
         "pricing": settings.PRICING_DESCRIPTION,
         "answer_provider": settings.LLM_PROVIDER,
         "embedding_provider": settings.EMBEDDER_PROVIDER,
-        "password_recovery_available": bool(settings.SMTP_HOST and settings.SMTP_FROM),
+        "password_recovery_available": (
+            settings.AUTH_PROVIDER == "legacy"
+            and bool(settings.SMTP_HOST and settings.SMTP_FROM)
+        ),
         "support_email": settings.SUPPORT_EMAIL or None,
         "demo_questions_per_hour": 10,
         "sample_documents": SAMPLE_DOCUMENTS,

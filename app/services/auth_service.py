@@ -61,7 +61,7 @@ class AuthService:
     ) -> TokenResponse:
         # fetch user
         user = await user_repo.get_by_email(db, data.email)
-        if not user:
+        if not user or not user.hashed_password:
             # same error as wrong password — don't reveal which is wrong
             raise AuthenticationError("Invalid email or password")
 
@@ -114,7 +114,7 @@ class AuthService:
 
         # fetch user
         user = await user_repo.get_by_id(db, token_record.user_id)
-        if not user or not user.is_active:
+        if not user or not user.is_active or not user.hashed_password:
             raise AuthenticationError("User not found or disabled")
 
         # issue new access token

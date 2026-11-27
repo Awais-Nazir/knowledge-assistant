@@ -22,6 +22,7 @@ dependencies = [
     # ── Auth ───────────────────────────────────────────────────
     "python-jose[cryptography]>=3.3.0",  # JWT encode/decode
     "bcrypt>=4.0.0",            # password hashing
+    "clerk-backend-api>=7.1.1",
 
     # ── Config & Validation ────────────────────────────────────
     "pydantic>=2.7.0",            # data validation (v2)

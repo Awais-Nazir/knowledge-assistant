@@ -1,0 +1,111 @@
+from functools import lru_cache
+
+from clerk_backend_api import AuthenticateRequestOptions, Clerk
+from clerk_backend_api.models import ClerkError
+from fastapi import Request
+from httpx import HTTPError
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.exceptions import AppException, AuthenticationError
+from app.models.bot import Bot
+from app.models.user import User
+
+
+@lru_cache(maxsize=1)
+def clerk_client() -> Clerk:
+    return Clerk(bearer_auth=settings.CLERK_SECRET_KEY.get_secret_value())
+
+
+async def get_clerk_user(request: Request, db: AsyncSession) -> User:
+    client = clerk_client()
+    state = await client.authenticate_request_async(
+        request,
+        AuthenticateRequestOptions(
+            authorized_parties=settings.clerk_authorized_parties,
+            accepts_token=["session_token"],
+        ),
+    )
+    claims = state.payload or {}
+    subject = claims.get("sub")
+    session_id = claims.get("sid")
+    if (
+        not state.is_authenticated
+        or claims.get("iss") != settings.CLERK_ISSUER_URL.rstrip("/")
+        or claims.get("azp") not in settings.clerk_authorized_parties
+        or claims.get("sts", "active") != "active"
+        or not isinstance(claims.get("exp"), int)
+        or not isinstance(subject, str)
+        or not subject.startswith("user_")
+        or len(subject) > 255
+        or not isinstance(session_id, str)
+        or not session_id.startswith("sess_")
+    ):
+        raise AuthenticationError("Invalid Clerk session")
+
+    lookup = select(User).where(User.clerk_user_id == subject)
+    user = await db.scalar(lookup)
+    if user is None:
+        try:
+            profile = await client.users.get_async(user_id=subject, timeout_ms=5000)
+        except (ClerkError, HTTPError):
+            raise AppException(
+                "Could not verify the Clerk account. Please try again.",
+                status_code=503,
+                error_code="CLERK_UNAVAILABLE",
+            ) from None
+
+        primary_email = next(
+            (
+                email
+                for email in profile.email_addresses
+                if email.id == profile.primary_email_address_id
+            ),
+            None,
+        )
+        if (
+            profile.id != subject
+            or profile.banned
+            or profile.locked
+            or profile.deprovisioned
+        ):
+            raise AuthenticationError("Clerk account is unavailable")
+        if (
+            not primary_email
+            or not primary_email.verification
+            or primary_email.verification.status != "verified"
+        ):
+            raise AuthenticationError(
+                "Verify your primary email address before signing in"
+            )
+
+        full_name = " ".join(filter(None, (profile.first_name, profile.last_name)))
+        user = await db.scalar(
+            insert(User)
+            .values(
+                clerk_user_id=subject,
+                email=primary_email.email_address.lower(),
+                full_name=(full_name.strip() or "Folio owner")[:255],
+            )
+            .on_conflict_do_nothing()
+            .returning(User)
+        )
+        if user is not None:
+            db.add(Bot(user_id=user.id))
+            await db.flush()
+        else:
+            # Concurrent sign-ins reuse the same account by Clerk ID.
+            user = await db.scalar(lookup)
+            if user is None:
+                raise AppException(
+                    "This email belongs to an existing Folio account. "
+                    "Contact support to link it.",
+                    status_code=409,
+                    error_code="CLERK_ACCOUNT_LINK_REQUIRED",
+                )
+
+    if not user.is_active:
+        raise AuthenticationError("Account is disabled")
+    return user

@@ -23,10 +23,7 @@ class User(UUIDMixin, TimestampMixin, Base):
         nullable=False,
         index=True,
     )
-    hashed_password: Mapped[str] = mapped_column(
-        String(255),
-        nullable=False,
-    )
+    hashed_password: Mapped[str | None] = mapped_column(String(255))
     clerk_user_id: Mapped[str | None] = mapped_column(String(255))
     full_name: Mapped[str] = mapped_column(
         String(255),
