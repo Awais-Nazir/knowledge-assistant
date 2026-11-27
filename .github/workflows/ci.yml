@@ -58,6 +58,6 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           EMBEDDER_PROVIDER: openai
           LLM_PROVIDER: openai
-          LLM_MODEL: gpt-4o-mini
+          LLM_MODEL: gpt-6-luna
           RERANKER_PROVIDER: flashrank
         run: uv run pytest -v

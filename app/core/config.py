@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     EMBEDDER_PROVIDER: str = "openai"
     EMBEDDER_MODEL: str = "text-embedding-3-small"
     LLM_PROVIDER: str = "openai"
-    LLM_MODEL: str = "gpt-4o-mini"
+    LLM_MODEL: str = "gpt-6-luna"
     RERANKER_PROVIDER: str = "flashrank"
 
     # ── API Keys ───────────────────────────────────────────
