@@ -48,26 +48,46 @@ class ChatService:
         user: User,
         data: ChatRequest,
     ) -> AsyncGenerator[dict, None]:
-        from app.repositories.document_repo import document_repo
-        from app.models.document import DocumentStatus
         from app.core.exceptions import ValidationError
+        from app.models.document import DocumentStatus
+        from app.repositories.document_repo import document_repo
+
         if data.document_ids:
             if len(data.document_ids) > 20:
                 raise ValidationError("Choose at most 20 documents per question.")
             for document_id in data.document_ids:
-                document = await document_repo.get_by_id_and_user(db, document_id, user.id)
+                document = await document_repo.get_by_id_and_user(
+                    db, document_id, user.id
+                )
                 if not document or document.status != DocumentStatus.READY:
-                    raise ValidationError("Choose documents from your library that are Ready.")
+                    raise ValidationError(
+                        "Choose documents from your library that are Ready."
+                    )
         else:
             from sqlalchemy import select
+
             from app.models.document import Document
-            ready = await db.execute(select(Document.id).where(Document.user_id == user.id, Document.status == DocumentStatus.READY).limit(1))
+
+            ready = await db.execute(
+                select(Document.id)
+                .where(
+                    Document.user_id == user.id, Document.status == DocumentStatus.READY
+                )
+                .limit(1)
+            )
             if ready.first() is None:
-                raise ValidationError("Your library has no ready documents. Upload a file and wait for processing before asking a question.")
+                raise ValidationError(
+                    "Your library has no ready documents. "
+                    "Upload a file and wait for processing before asking a question."
+                )
         # get or create session
         session = await self.get_or_create_session(db, user, data.session_id)
         if data.session_id is None:
-            session.title = data.message.strip() if len(data.message.strip()) <= 70 else data.message[:71].rsplit(" ", 1)[0] + "…"
+            session.title = (
+                data.message.strip()
+                if len(data.message.strip()) <= 70
+                else data.message[:71].rsplit(" ", 1)[0] + "…"
+            )
         await db.commit()
 
         # load conversation history
@@ -219,7 +239,9 @@ class ChatService:
             raise NotFoundError("ChatSession", session_id)
         return session
 
-    async def rename_session(self, db: AsyncSession, user: User, session_id: uuid.UUID, title: str):
+    async def rename_session(
+        self, db: AsyncSession, user: User, session_id: uuid.UUID, title: str
+    ):
         session = await self._owned_session(db, user, session_id)
         session.title = title
         return await chat_session_repo.save(db, session)

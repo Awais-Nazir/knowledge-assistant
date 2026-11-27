@@ -1,5 +1,5 @@
-import uuid
 import logging
+import uuid
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
@@ -12,9 +12,9 @@ from app.models.user import User
 from app.schemas.chat import (
     ChatRequest,
     RenameSessionRequest,
-    SessionResponse,
     SessionDetailResponse,
     SessionListResponse,
+    SessionResponse,
 )
 from app.services.chat_service import chat_service
 
@@ -36,7 +36,10 @@ async def chat(
             yield 'data: {"type":"done"}\n\n'
         except Exception:
             logging.getLogger(__name__).exception("Chat stream failed")
-            yield 'data: {"type":"error","message":"The answer could not be completed. Please try again."}\n\n'
+            yield (
+                'data: {"type":"error","message":'
+                '"The answer could not be completed. Please try again."}\n\n'
+            )
 
     return StreamingResponse(
         event_stream(),

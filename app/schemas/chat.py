@@ -1,17 +1,20 @@
 import uuid
 from datetime import datetime
-
 from typing import Annotated
 
 from pydantic import BaseModel, StringConstraints
 
 
 class RenameSessionRequest(BaseModel):
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
 
 
 class ChatRequest(BaseModel):
-    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+    message: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)
+    ]
     document_ids: list[uuid.UUID] | None = None
     session_id: uuid.UUID | None = None
 

@@ -1,3 +1,5 @@
+import hmac
+
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
@@ -6,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AuthenticationError
 from app.core.security import decode_token, password_version
-import hmac
 from app.models.user import User
 
 security = HTTPBearer()
@@ -32,7 +33,9 @@ async def get_current_user(
     if not user.is_active:
         raise AuthenticationError("Account is disabled")
 
-    if not hmac.compare_digest(str(payload.get("pv", "")), password_version(user.hashed_password)):
+    if not hmac.compare_digest(
+        str(payload.get("pv", "")), password_version(user.hashed_password)
+    ):
         raise AuthenticationError("Please sign in again")
 
     return user

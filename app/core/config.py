@@ -35,7 +35,9 @@ class Settings(BaseSettings):
     MAX_PDF_PAGES: int = 500
     MAX_DOCUMENT_CHUNKS: int = 5000
     MAX_DOCUMENTS_PER_USER: int = 200
-    PRICING_DESCRIPTION: str = "Free preview. No payment required; workspace limits apply."
+    PRICING_DESCRIPTION: str = (
+        "Free preview. No payment required; workspace limits apply."
+    )
     FRONTEND_URL: str = "http://localhost:3000"
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587

@@ -1,31 +1,59 @@
 import uuid
+
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
 from app.core.config import settings
 from app.core.rate_limit import rate_limit
 from app.core.sse import encode_event
+from app.rag.factory import get_llm
 from app.rag.hybrid_retriever import RetrievedChunk
 from app.rag.prompt_builder import build_prompt
-from app.rag.factory import get_llm
 
 router = APIRouter()
 SAMPLE_DOCUMENTS = [
-    {"name": "Travel policy — January", "text": "Fictional policy, effective 1 January 2027. The hotel cap is $150 per night. Employees submit expense claims within 30 days. Manager approval is required for trips over $1,000. The meal allowance is $40 per day."},
-    {"name": "Travel policy — April", "text": "Fictional policy, effective 1 April 2027, superseding the January policy. The hotel cap is $180 per night. Employees submit expense claims within 14 days. Manager approval is required for trips over $800. The meal allowance remains $40 per day. This policy does not specify airfare class."},
+    {
+        "name": "Travel policy — January",
+        "text": (
+            "Fictional policy, effective 1 January 2027. "
+            "The hotel cap is $150 per night. "
+            "Employees submit expense claims within 30 days. "
+            "Manager approval is required for trips over $1,000. "
+            "The meal allowance is $40 per day."
+        ),
+    },
+    {
+        "name": "Travel policy — April",
+        "text": (
+            "Fictional policy, effective 1 April 2027, superseding the January policy. "
+            "The hotel cap is $180 per night. "
+            "Employees submit expense claims within 14 days. "
+            "Manager approval is required for trips over $800. "
+            "The meal allowance remains $40 per day. "
+            "This policy does not specify airfare class."
+        ),
+    },
 ]
 
 
 @router.get("/product-info")
 async def product_info():
-    return {"max_upload_size_mb": settings.MAX_UPLOAD_SIZE_MB, "max_pdf_pages": settings.MAX_PDF_PAGES,
-            "max_documents": settings.MAX_DOCUMENTS_PER_USER, "max_document_chunks": settings.MAX_DOCUMENT_CHUNKS,
-            "formats": ["PDF", "DOCX", "TXT"], "ocr_supported": False,
-            "pricing": settings.PRICING_DESCRIPTION, "answer_provider": settings.LLM_PROVIDER,
-            "embedding_provider": settings.EMBEDDER_PROVIDER,
-            "password_recovery_available": bool(settings.SMTP_HOST and settings.SMTP_FROM),
-            "support_email": settings.SUPPORT_EMAIL or None,
-            "demo_questions_per_hour": 10, "sample_documents": SAMPLE_DOCUMENTS}
+    return {
+        "max_upload_size_mb": settings.MAX_UPLOAD_SIZE_MB,
+        "max_pdf_pages": settings.MAX_PDF_PAGES,
+        "max_documents": settings.MAX_DOCUMENTS_PER_USER,
+        "max_document_chunks": settings.MAX_DOCUMENT_CHUNKS,
+        "formats": ["PDF", "DOCX", "TXT"],
+        "ocr_supported": False,
+        "pricing": settings.PRICING_DESCRIPTION,
+        "answer_provider": settings.LLM_PROVIDER,
+        "embedding_provider": settings.EMBEDDER_PROVIDER,
+        "password_recovery_available": bool(settings.SMTP_HOST and settings.SMTP_FROM),
+        "support_email": settings.SUPPORT_EMAIL or None,
+        "demo_questions_per_hour": 10,
+        "sample_documents": SAMPLE_DOCUMENTS,
+    }
 
 
 class DemoRequest(BaseModel):
@@ -34,15 +62,54 @@ class DemoRequest(BaseModel):
 
 @router.post("/demo")
 async def demo(data: DemoRequest, request: Request):
-    await rate_limit("folio-demo", request.client.host if request.client else "unknown", 10, 3600)
-    chunks = [RetrievedChunk(uuid.UUID(int=i), uuid.UUID(int=i), doc["text"], {"original_name": doc["name"]}, 1.0) for i, doc in enumerate(SAMPLE_DOCUMENTS, 1)]
+    await rate_limit(
+        "folio-demo", request.client.host if request.client else "unknown", 10, 3600
+    )
+    chunks = [
+        RetrievedChunk(
+            uuid.UUID(int=i),
+            uuid.UUID(int=i),
+            doc["text"],
+            {"original_name": doc["name"]},
+            1.0,
+        )
+        for i, doc in enumerate(SAMPLE_DOCUMENTS, 1)
+    ]
     system, prompt = build_prompt(data.message, chunks)
+
     async def events():
-        yield encode_event({"type": "sources", "citations": [{"chunk_id": str(c.chunk_id), "document_name": c.metadata["original_name"], "page_number": None, "content_preview": c.content} for c in chunks]})
+        yield encode_event(
+            {
+                "type": "sources",
+                "citations": [
+                    {
+                        "chunk_id": str(c.chunk_id),
+                        "document_name": c.metadata["original_name"],
+                        "page_number": None,
+                        "content_preview": c.content,
+                    }
+                    for c in chunks
+                ],
+            }
+        )
         try:
-            async for token in get_llm().generate(prompt=prompt, system=system, temperature=0.1):
+            async for token in get_llm().generate(
+                prompt=prompt, system=system, temperature=0.1
+            ):
                 yield encode_event({"type": "token", "content": token})
             yield encode_event({"type": "done"})
         except Exception:
-            yield encode_event({"type": "error", "message": "The sample answer could not be completed. Please try again."})
-    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            yield encode_event(
+                {
+                    "type": "error",
+                    "message": (
+                        "The sample answer could not be completed. Please try again."
+                    ),
+                }
+            )
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

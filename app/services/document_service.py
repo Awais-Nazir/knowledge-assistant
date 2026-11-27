@@ -36,13 +36,20 @@ class DocumentService:
                 allowed_types=list(ALLOWED_MIME_TYPES.keys()),
             )
 
-        from sqlalchemy import select, func
-        from app.models.document import Document
+        from sqlalchemy import func, select
+
         from app.core.exceptions import ValidationError
+        from app.models.document import Document
+
         await db.execute(select(User.id).where(User.id == user.id).with_for_update())
-        count = await db.scalar(select(func.count(Document.id)).where(Document.user_id == user.id))
+        count = await db.scalar(
+            select(func.count(Document.id)).where(Document.user_id == user.id)
+        )
         if count >= settings.MAX_DOCUMENTS_PER_USER:
-            raise ValidationError(f"Workspace limit reached ({settings.MAX_DOCUMENTS_PER_USER} documents).")
+            raise ValidationError(
+                "Workspace limit reached "
+                f"({settings.MAX_DOCUMENTS_PER_USER} documents)."
+            )
         # read file into memory
         file_bytes = await file.read(settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024 + 1)
 

@@ -57,14 +57,17 @@ async def run_rag_pipeline(
     top_chunks: list[RetrievedChunk] = [candidates[r.index] for r in reranked]
 
     if citations is not None:
-        citations.extend({
-            "chunk_id": str(chunk.chunk_id),
-            "document_id": str(chunk.document_id),
-            "chunk_index": chunk.metadata.get("chunk_index"),
-            "document_name": chunk.metadata.get("original_name", "Document"),
-            "page_number": chunk.metadata.get("page_number"),
-            "content_preview": chunk.content,
-        } for chunk in top_chunks)
+        citations.extend(
+            {
+                "chunk_id": str(chunk.chunk_id),
+                "document_id": str(chunk.document_id),
+                "chunk_index": chunk.metadata.get("chunk_index"),
+                "document_name": chunk.metadata.get("original_name", "Document"),
+                "page_number": chunk.metadata.get("page_number"),
+                "content_preview": chunk.content,
+            }
+            for chunk in top_chunks
+        )
 
     # ── Stage 3: Prompt building ───────────────────────────
     system_prompt, user_prompt = build_prompt(

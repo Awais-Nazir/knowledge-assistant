@@ -72,7 +72,10 @@ class AuthService:
             raise AuthenticationError("Account is disabled")
 
         # create tokens
-        access_token = create_access_token(subject=str(user.id), extra_data={"pv": password_version(user.hashed_password)})
+        access_token = create_access_token(
+            subject=str(user.id),
+            extra_data={"pv": password_version(user.hashed_password)},
+        )
         refresh_token = create_refresh_token(subject=str(user.id))
 
         # store refresh token in database
@@ -113,7 +116,10 @@ class AuthService:
             raise AuthenticationError("User not found or disabled")
 
         # issue new access token
-        access_token = create_access_token(subject=str(user.id), extra_data={"pv": password_version(user.hashed_password)})
+        access_token = create_access_token(
+            subject=str(user.id),
+            extra_data={"pv": password_version(user.hashed_password)},
+        )
 
         return AccessTokenResponse(access_token=access_token)
 

@@ -6,11 +6,11 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.routers.auth import router as auth_router
-from app.api.routers.public import router as public_router
-from app.api.routers.recovery import router as recovery_router
 from app.api.routers.chat import router as chat_router
 from app.api.routers.documents import router as documents_router
 from app.api.routers.health import router as health_router
+from app.api.routers.public import router as public_router
+from app.api.routers.recovery import router as recovery_router
 from app.core.config import settings
 from app.core.database import engine
 from app.core.exceptions import AppException

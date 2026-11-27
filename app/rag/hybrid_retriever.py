@@ -38,7 +38,9 @@ async def hybrid_retrieve(
     #  NOW:
     #  1 - (embedding <=> CAST(:vector AS vector)) as score
 
-    scope = " AND document_id = ANY(CAST(:document_ids AS uuid[]))" if document_ids else ""
+    scope = (
+        " AND document_id = ANY(CAST(:document_ids AS uuid[]))" if document_ids else ""
+    )
     params = {"user_id": str(user_id), "limit": top_k}
     if document_ids:
         params["document_ids"] = [str(value) for value in document_ids]
@@ -61,15 +63,25 @@ async def hybrid_retrieve(
     dense_rows = dense_results.fetchall()
 
     # Bound sparse candidates in PostgreSQL; never load the entire library into Python.
-    sparse_result = await db.execute(text(f"""
+    sparse_result = await db.execute(
+        text(f"""
         SELECT id, document_id, content, metadata,
-               ts_rank_cd(to_tsvector('simple', content), plainto_tsquery('simple', :query)) AS score
+               ts_rank_cd(
+                   to_tsvector('simple', content), plainto_tsquery('simple', :query)
+               ) AS score
         FROM document_chunks
         WHERE user_id = :user_id AND embedding IS NOT NULL {scope}
           AND to_tsvector('simple', content) @@ plainto_tsquery('simple', :query)
         ORDER BY score DESC, id LIMIT :limit
-    """), {**params, "query": query})
-    sparse_ranked = [RetrievedChunk(row.id, row.document_id, row.content, row.metadata or {}, float(row.score)) for row in sparse_result.fetchall()]
+    """),
+        {**params, "query": query},
+    )
+    sparse_ranked = [
+        RetrievedChunk(
+            row.id, row.document_id, row.content, row.metadata or {}, float(row.score)
+        )
+        for row in sparse_result.fetchall()
+    ]
 
     # ── 3. Reciprocal Rank Fusion ──────────────────────────
     dense_ranked = [

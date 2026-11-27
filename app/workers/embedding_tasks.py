@@ -42,24 +42,41 @@ def process_document(self, document_id: str):
                 with open(file_path, "rb") as f:
                     file_bytes = f.read()
 
-                sections = extract_sections(file_bytes, document.mime_type, settings.MAX_PDF_PAGES)
-                page_chunks = [(page, chunk) for page, text in sections for chunk in semantic_chunk(text)]
+                sections = extract_sections(
+                    file_bytes, document.mime_type, settings.MAX_PDF_PAGES
+                )
+                page_chunks = [
+                    (page, chunk)
+                    for page, text in sections
+                    for chunk in semantic_chunk(text)
+                ]
                 if not page_chunks:
-                    raise ValueError("No searchable text found. Scanned PDFs require OCR before upload.")
+                    raise ValueError(
+                        "No searchable text found. "
+                        "Scanned PDFs require OCR before upload."
+                    )
                 if len(page_chunks) > settings.MAX_DOCUMENT_CHUNKS:
-                    raise ValueError("Document contains too much text. Split it into smaller files.")
+                    raise ValueError(
+                        "Document contains too much text. Split it into smaller files."
+                    )
                 chunks = [chunk for _, chunk in page_chunks]
 
                 # embed chunks
                 embedder = get_embedder()
                 vectors = []
                 for offset in range(0, len(chunks), 64):
-                    vectors.extend(await embedder.embed(chunks[offset:offset + 64]))
+                    vectors.extend(await embedder.embed(chunks[offset : offset + 64]))
                 if len(vectors) != len(chunks):
                     raise ValueError("Embedding provider returned an incomplete result")
                 from sqlalchemy import delete
+
                 from app.models.chunk import DocumentChunk
-                await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
+
+                await db.execute(
+                    delete(DocumentChunk).where(
+                        DocumentChunk.document_id == document.id
+                    )
+                )
 
                 # store chunks in database
                 for i, (chunk_text, vector) in enumerate(zip(chunks, vectors)):

@@ -1,9 +1,9 @@
+import hashlib
+import hmac
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
-import hashlib
-import hmac
 from jose import JWTError, jwt
 
 from app.core.config import settings
@@ -12,7 +12,9 @@ from app.core.exceptions import AuthenticationError, TokenExpiredError
 
 # ── Password hashing ───────────────────────────────────────────
 def password_version(hashed_password: str) -> str:
-    return hmac.new(settings.SECRET_KEY.encode(), hashed_password.encode(), hashlib.sha256).hexdigest()
+    return hmac.new(
+        settings.SECRET_KEY.encode(), hashed_password.encode(), hashlib.sha256
+    ).hexdigest()
 
 
 def hash_password(password: str) -> str:
