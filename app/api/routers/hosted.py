@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, require_admin
 from app.core.database import get_db
+from app.core.error_reporting import report_error
 from app.core.exceptions import AppException
 from app.core.plans import MAX_QUESTION_LENGTH, account_plan
 from app.core.rate_limit import rate_limit
@@ -243,10 +244,12 @@ async def chat_response(
                 async for event in events:
                     yield encode_event(event)
         except AppException as exc:
+            report_error(target.surface, exc)
             yield encode_event(
                 {"type": "error", "message": exc.message, "error_code": exc.error_code}
             )
-        except Exception:
+        except Exception as exc:
+            report_error(target.surface, exc)
             # Keep request content and provider diagnostics out of visitor responses.
             yield encode_event(
                 {

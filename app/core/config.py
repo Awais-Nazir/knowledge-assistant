@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     SECRET_KEY: str
     ALLOWED_ORIGINS: str = "http://localhost:3000,http://localhost:8000"
+    SENTRY_DSN: SecretStr = SecretStr("")
 
     # ── Database ───────────────────────────────────────────
     DATABASE_URL: str

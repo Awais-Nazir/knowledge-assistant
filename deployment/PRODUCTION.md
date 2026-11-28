@@ -333,6 +333,31 @@ PY
   regression tests use a simulated provider to exercise concurrency and
   charging independently of this capacity check.
 
+### Enable backend error alerts
+
+Create a FastAPI project for Folio in Sentry with **Error monitoring**
+selected. Add its client key to the Azure release environment as
+`SENTRY_DSN`. The API and worker read the same release `.env`. Build the
+updated backend image and recreate those two services using the normal
+Compose release command.
+
+The backend reports curated errors with the operation, exception class,
+route template when available, and Folio source locations. It omits
+request bodies, raw URLs, exception messages, document contents, local
+variables, and credentials. Expected client errors and account usage
+limits are excluded.
+
+Send a synthetic event from the running API container:
+
+```bash
+folio_release exec -T app uv run --no-sync python -m app.core.error_reporting
+```
+
+Find the reported event ID in the Sentry project's Issues view. Check that
+the event contains only the expected technical fields, then verify the
+email alert for the project. The command reports that it queued an event.
+The event appearing in Sentry confirms receipt.
+
 ## 5. Recovery decision
 
 Keep the original worktree, previous Vercel deployment, previous image IDs,

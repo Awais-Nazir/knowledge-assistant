@@ -5,6 +5,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.core.error_reporting import report_error
 from app.core.plans import FREE_LIMITS, MAX_QUESTION_LENGTH
 from app.core.rate_limit import rate_limit
 from app.core.sse import encode_event
@@ -106,7 +107,8 @@ async def demo(data: DemoRequest, request: Request):
                 ):
                     yield encode_event({"type": "token", "content": token})
             yield encode_event({"type": "done"})
-        except Exception:
+        except Exception as exc:
+            report_error("chat.public_demo", exc)
             yield encode_event(
                 {
                     "type": "error",

@@ -1,6 +1,8 @@
 from celery import Celery
+from celery.signals import task_failure, worker_process_shutdown, worker_shutdown
 
 from app.core.config import settings
+from app.core.error_reporting import flush_error_reports, report_error
 
 celery_app = Celery(
     "knowledge_assistant",
@@ -27,3 +29,16 @@ celery_app.conf.update(
         }
     },
 )
+
+
+@task_failure.connect
+def report_task_failure(sender=None, exception=None, **_fields):
+    task_name = getattr(sender, "name", "")
+    if task_name.startswith("app.workers.") and isinstance(exception, Exception):
+        report_error(task_name, exception)
+
+
+@worker_process_shutdown.connect
+@worker_shutdown.connect
+def flush_worker_reports(**_fields):
+    flush_error_reports()

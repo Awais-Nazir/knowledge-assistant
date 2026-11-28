@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -22,6 +23,7 @@ from app.api.routers.widget import owner_router as widget_owner_router
 from app.api.routers.widget import router as widget_router
 from app.core.config import settings
 from app.core.database import engine
+from app.core.error_reporting import flush_error_reports, report_error
 from app.core.exceptions import AppException
 from app.core.logging import get_logger, setup_logging
 from app.core.middleware import RequestLoggingMiddleware
@@ -34,14 +36,21 @@ async def lifespan(app: FastAPI):
     setup_logging(debug=settings.DEBUG)
     logger.info("application starting", env=settings.APP_ENV)
 
-    async with engine.connect() as conn:
-        await conn.execute(text("SELECT 1"))
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        report_error("api.startup", exc)
+        await asyncio.to_thread(flush_error_reports)
+        raise
     logger.info("database connection verified")
 
-    yield
-
-    await engine.dispose()
-    logger.info("application shutting down")
+    try:
+        yield
+    finally:
+        await engine.dispose()
+        await asyncio.to_thread(flush_error_reports)
+        logger.info("application shutting down")
 
 
 app = FastAPI(
@@ -102,6 +111,11 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 @app.exception_handler(AppException)
 async def app_exception_handler(request: Request, exc: AppException):
+    report_error(
+        "api.request",
+        exc,
+        route_template=getattr(request.scope.get("route"), "path", None),
+    )
     logger.warning(
         "application exception",
         error_code=exc.error_code,
@@ -122,6 +136,11 @@ async def app_exception_handler(request: Request, exc: AppException):
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
+    report_error(
+        "api.request",
+        exc,
+        route_template=getattr(request.scope.get("route"), "path", None),
+    )
     logger.error("unhandled exception", exc_info=exc, path=request.url.path)
     return JSONResponse(
         status_code=500,

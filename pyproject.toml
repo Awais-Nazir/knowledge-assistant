@@ -46,6 +46,7 @@ dependencies = [
 
     # ── Logging ────────────────────────────────────────────────
     "structlog>=24.0.0",          # structured JSON logging
+    "sentry-sdk>=3.0.1,<4",       # sanitized backend error events
 
     # ── HTTP client ────────────────────────────────────────────
     "httpx>=0.27.0",              # async HTTP (used for Ollama + tests)

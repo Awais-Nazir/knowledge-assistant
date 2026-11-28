@@ -10,6 +10,7 @@ from starlette.background import BackgroundTask
 
 from app.api.deps import get_current_active_user
 from app.core.database import get_db
+from app.core.error_reporting import report_error
 from app.core.exceptions import AppException
 from app.core.plans import account_plan
 from app.core.sse import encode_event
@@ -69,10 +70,12 @@ async def chat(
             completed = True
             yield 'data: {"type":"done"}\n\n'
         except AppException as exc:
+            report_error("chat.private", exc)
             yield encode_event(
                 {"type": "error", "message": exc.message, "error_code": exc.error_code}
             )
-        except Exception:
+        except Exception as exc:
+            report_error("chat.private", exc)
             logging.getLogger(__name__).exception("Chat stream failed")
             yield (
                 'data: {"type":"error","message":'
