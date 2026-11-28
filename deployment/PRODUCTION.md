@@ -104,6 +104,7 @@ sending-only Resend key scoped to `notify.awaisnazir.tech`.
 ```dotenv
 APP_ENV=production
 DEBUG=false
+SECRET_KEY=REPLACE_WITH_EXISTING_SERVER_SECRET
 AUTH_PROVIDER=clerk
 CLERK_SECRET_KEY=sk_live_REPLACE_ME
 CLERK_ISSUER_URL=https://REPLACE_WITH_PRODUCTION_CLERK_FRONTEND_API
