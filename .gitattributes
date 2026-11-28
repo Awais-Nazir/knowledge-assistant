@@ -1,2 +1,4 @@
 tests/fixtures/policy-pages.pdf binary
 deployment/*.sh text eol=lf
+deployment/*.service text eol=lf
+deployment/*.timer text eol=lf

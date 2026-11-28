@@ -188,20 +188,58 @@ bash deployment/verify-backup.sh /path/to/downloaded.tar.age /path/to/age-identi
 If you cannot finish this check during the maintenance window, start the old
 containers with `docker start ka_app ka_worker` and take a fresh snapshot
 when you resume. Before inviting clinics, schedule the same encrypted backup
-and off-VM transfer nightly and confirm the first job completes. For Azure
-Blob Storage use a private container, a storage lifecycle policy, and AzCopy
-with the VM's managed identity. The nightly job should run during low traffic
-with writes paused to keep uploads and the database consistent.
-[AzCopy managed identity](https://learn.microsoft.com/en-us/azure/storage/common/storage-use-azcopy-authorize-managed-identity)
+and off-VM transfer nightly and confirm the first job completes.
 
-For the first off-VM copy to a private Azure Blob container, use the following
-after granting the VM's managed identity **Storage Blob Data Contributor**
-on that container. Substitute the storage account and container name.
+### Nightly Google Drive backups
+
+1. Sign in to Google Cloud with the account that owns the backup Drive.
+   Create a dedicated **Personal mode** project and choose **Desktop app**
+   in the onboarding flow. Download the OAuth credentials JSON and enable
+   Google Drive API in that project. Personal mode limits authorization to
+   the Google account that created the project and has no publishing step
+   or seven-day Testing token expiry. [Google Personal mode setup](https://support.google.com/cloud/answer/15544987) · [Personal mode onboarding](https://console.cloud.google.com/auth/overview/personal)
+2. Install Rclone on the VM. Add
+   `-L 127.0.0.1:53682:127.0.0.1:53682` to the Windows SSH command.
+   In that SSH session, run `rclone config` as `azureuser` and create a
+   remote named `folio-drive`, type `drive`, with scope `drive.file`.
+   Supply the desktop client credentials when prompted. Answer **Yes**
+   when asked whether to use a browser, then open the printed localhost URL
+   in the Windows browser. Sign in with the Google account that created
+   the Personal mode project. Keep Rclone's config private.
+   [Rclone SSH tunnel setup](https://rclone.org/remote_setup/#configuring-using-ssh-tunnel)
+3. Create the destination with Rclone using
+   `rclone mkdir 'folio-drive:Folio Nightly Backups'`. Keep the dedicated
+   folder private and confirm it appears in `rclone lsd folio-drive:`.
+   Store the private Age identity separately.
+4. Create `/home/azureuser/.config/folio/backup.env` with permissions `600`
+   and one `FOLIO_BACKUP_AGE_RECIPIENT=age1…` line containing the same
+   public recipient. Run the following at a quiet time for the first fresh
+   backup. It briefly stops the app and worker while taking the snapshot,
+   restarts them before uploading, and lists retention candidates in dry-run
+   mode.
 
 ```bash
-AZCOPY_AUTO_LOGIN_TYPE=MSI azcopy copy "$backup" \
-  "https://STORAGE_ACCOUNT.blob.core.windows.net/BACKUP_CONTAINER/$(basename "$backup")" \
-  --overwrite=false
+cd "$HOME/folio-release"
+(
+  set -a
+  source "$HOME/.config/folio/backup.env"
+  set +a
+  bash deployment/nightly-backup.sh --dry-run-retention
+)
+```
+
+After verifying the restored Drive copy and the retention preview, install
+the scheduler. The timer runs at 04:00 Pakistan time, skips a missed run
+after downtime, and keeps up to seven verified nightly archives for up to
+seven days. Expired job archives are deleted once a new upload passes its
+integrity check. Schedule deployments outside the backup window.
+
+```bash
+sudo install -m 644 deployment/folio-backup.service deployment/folio-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now folio-backup.timer
+systemctl list-timers folio-backup.timer
+sudo journalctl -u folio-backup.service -n 50 --no-pager
 ```
 
 ## 4. Cut over and run the smoke tests
