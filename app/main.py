@@ -18,6 +18,8 @@ from app.api.routers.hosted import router as hosted_router
 from app.api.routers.public import router as public_router
 from app.api.routers.recovery import router as recovery_router
 from app.api.routers.usage import router as usage_router
+from app.api.routers.widget import owner_router as widget_owner_router
+from app.api.routers.widget import router as widget_router
 from app.core.config import settings
 from app.core.database import engine
 from app.core.exceptions import AppException
@@ -145,3 +147,5 @@ app.include_router(usage_router, prefix="/api/v1")
 app.include_router(hosted_router, prefix="/api/v1")
 app.include_router(bot_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
+app.include_router(widget_router, prefix="/api/v1")
+app.include_router(widget_owner_router, prefix="/api/v1")

@@ -147,6 +147,7 @@ async def save_settings(data: BotSettings, db: Database, owner: Owner):
         )
     if not new_ids:
         bot.hosted_link_enabled = False
+        bot.widget_enabled = False
     bot.publication_revision = uuid.uuid4()
     await db.flush()
     result = await owner_profile(db, owner, bot)
@@ -163,7 +164,6 @@ async def set_hosted_link(data: PublishRequest, db: Database, owner: Owner):
         raise AppException("Select at least one ready document before publishing.", 422)
     if data.enabled != bot.hosted_link_enabled:
         bot.hosted_link_enabled = data.enabled
-        bot.publication_revision = uuid.uuid4()
         if data.enabled:
             bot.hosted_slug = secrets.token_urlsafe(32)
             bot.is_enabled = True
@@ -222,11 +222,7 @@ async def reply(data: Question, db: AsyncSession, target: HostedTarget):
             reservation = await reserve_daily_usage(
                 owner.id, owner.time_zone, "messages", limits.messages_per_day
             )
-            with ai_usage_context(
-                "hosted_preview" if target.preview else "hosted_chat",
-                owner.id,
-                owner.time_zone,
-            ):
+            with ai_usage_context(target.surface, owner.id, owner.time_zone):
                 async with asyncio.timeout(70):
                     question = data.message
                     chunks = []
@@ -252,6 +248,13 @@ async def reply(data: Question, db: AsyncSession, target: HostedTarget):
                     )
             if target.preview:
                 current = await preview_target(db, owner)
+            elif target.widget_origin:
+                current = await public_target(
+                    db,
+                    target.bot.public_id,
+                    verify=False,
+                    widget_origin=target.widget_origin,
+                )
             else:
                 current = await public_target(db, target.bot.hosted_slug, verify=False)
             if current.session_key(data.session) != key:

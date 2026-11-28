@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.exceptions import AuthenticationError
+from app.core.exceptions import AppException, AuthenticationError
 from app.main import app
 from app.models import (
     Bot,
@@ -25,9 +25,39 @@ from app.models import (
 from app.models.hosted import PublicBotControl
 from app.rag.hybrid_retriever import RetrievedChunk
 from app.services.usage_quota import reserve_daily_usage
+from app.services.widget import website_origin
 
 TEST_DB = os.environ.get("FOLIO_TEST_DATABASE_URL")
 TEST_REDIS = os.environ.get("FOLIO_TEST_REDIS_URL")
+
+
+class WebsiteOriginTests(IsolatedAsyncioTestCase):
+    def test_normalizes_the_visible_site_and_rejects_invalid_origins(self):
+        with patch.object(settings, "APP_ENV", "production"):
+            self.assertEqual(
+                website_origin("www.Clinic.example/appointments"),
+                "https://www.clinic.example",
+            )
+            self.assertEqual(
+                website_origin("HTTPS://Bücher.example:443"),
+                "https://xn--bcher-kva.example",
+            )
+            for value in (
+                "http://clinic.example",
+                "https://www.clinic.example:8443",
+                "https://clinic.example@other.example",
+                "https://example.org\\@other.example",
+                "https://*.clinic.example",
+                "https://clinic.example;frame-src",
+                "https://127.0.0.1",
+                "https://0x7f.0.0.0x01",
+            ):
+                with self.subTest(value=value), self.assertRaises(AppException):
+                    website_origin(value)
+        with patch.object(settings, "APP_ENV", "development"):
+            self.assertEqual(
+                website_origin("http://127.0.0.1:3310/demo"), "http://127.0.0.1:3310"
+            )
 
 
 @skipUnless(TEST_DB and TEST_REDIS, "Requires isolated PostgreSQL and Redis")
@@ -165,6 +195,108 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(published.status_code, 200, published.text)
         return published.json()["hosted_slug"]
+
+    async def test_widget_check_in_and_chat_share_scope_and_survive_hosted_link_toggle(
+        self,
+    ):
+        frontend = "https://folio.example"
+        approved = "https://www.clinic.example"
+        self.enterContext(patch.object(settings, "ALLOWED_ORIGINS", frontend))
+        await self.publish()
+        original = (await self.http.get("/api/v1/bot/widget")).json()
+        update = {
+            "website": approved + "/book",
+            "accent": "teal",
+            "enabled": True,
+            "revision": original["revision"],
+        }
+        configured = await self.http.put("/api/v1/bot/widget", json=update)
+        self.assertEqual(configured.status_code, 200, configured.text)
+        widget = configured.json()
+        self.assertIsNone(widget["last_seen_at"])
+        base = f"/api/v1/hosted/widget/{widget['public_id']}"
+        self.assertEqual(
+            (await self.http.get(base + "/frame")).json(),
+            {"origin": approved, "accent": "teal"},
+        )
+        blocked = await self.http.post(
+            base + "/resolve",
+            json={"origin": "https://clinic.example"},
+            headers={"origin": frontend},
+        )
+        self.assertEqual(blocked.status_code, 404)
+        missing_folio_origin = await self.http.post(
+            base + "/check-in",
+            json={"origin": approved},
+        )
+        self.assertEqual(missing_folio_origin.status_code, 404)
+        check_in = await self.http.post(
+            base + "/check-in",
+            json={"origin": approved},
+            headers={"origin": frontend},
+        )
+        self.assertEqual(check_in.status_code, 204, check_in.text)
+        self.assertIsNotNone(
+            (await self.http.get("/api/v1/bot/widget")).json()["last_seen_at"]
+        )
+        session = await self.http.post(
+            base + "/resolve",
+            json={"origin": approved},
+            headers={"origin": frontend},
+        )
+        self.assertEqual(session.status_code, 200, session.text)
+        payload = {
+            "origin": approved,
+            "session": session.json()["session"],
+            "message": "Hours?",
+        }
+        await self.http.put("/api/v1/bot/hosted-link", json={"enabled": False})
+        answer = await self.http.post(
+            base + "/chat", json=payload, headers={"origin": frontend}
+        )
+        self.assertEqual(answer.status_code, 200, answer.text)
+        self.assertEqual(answer.json()["sources"][0]["name"], "Public FAQ")
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 1
+        )
+        self.assertEqual(
+            len((await self.http.get("/api/v1/bot/questions")).json()["questions"]), 1
+        )
+
+        paused = await self.http.put(
+            "/api/v1/bot/widget",
+            json={**update, "enabled": False, "revision": widget["revision"]},
+        )
+        self.assertEqual(paused.status_code, 200)
+        self.assertEqual((await self.http.get(base + "/frame")).status_code, 404)
+        resumed = await self.http.put(
+            "/api/v1/bot/widget",
+            json={**update, "revision": paused.json()["revision"]},
+        )
+        self.assertEqual(resumed.status_code, 200)
+        previous_session = await self.http.post(
+            base + "/chat", json=payload, headers={"origin": frontend}
+        )
+        self.assertEqual(previous_session.status_code, 409)
+        new_website = await self.http.put(
+            "/api/v1/bot/widget",
+            json={
+                **update,
+                "website": "new.clinic.example",
+                "revision": resumed.json()["revision"],
+            },
+        )
+        self.assertIsNone(new_website.json()["last_seen_at"])
+        self.assertEqual(
+            (
+                await self.http.post(
+                    base + "/resolve",
+                    json={"origin": approved},
+                    headers={"origin": frontend},
+                )
+            ).status_code,
+            404,
+        )
 
     async def visitor(self, slug: str) -> str:
         opened = await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})

@@ -1,7 +1,9 @@
 import uuid
+from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -44,6 +46,12 @@ class Bot(UUIDMixin, TimestampMixin, Base):
         Boolean, server_default=text("false")
     )
     widget_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    widget_revision: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), server_default=text("gen_random_uuid()")
+    )
+    widget_last_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
 
 class BotSource(Base):

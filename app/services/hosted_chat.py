@@ -84,9 +84,18 @@ class HostedTarget:
     sources: tuple[uuid.UUID, ...]
     preview: bool
     alert_email: str
+    widget_origin: str | None = None
+
+    @property
+    def surface(self) -> str:
+        if self.preview:
+            return "hosted_preview"
+        return "widget_chat" if self.widget_origin else "hosted_chat"
 
     def session_key(self, token: str) -> str:
         namespace = "preview" if self.preview else self.bot.hosted_slug
+        if self.widget_origin:
+            namespace = f"widget/{self.widget_origin}/{self.bot.widget_revision}"
         context = ":".join(
             [
                 str(self.bot.id),
@@ -100,18 +109,25 @@ class HostedTarget:
 
 
 async def public_target(
-    db: AsyncSession, slug: str, *, verify: bool = True
+    db: AsyncSession,
+    identifier: str | uuid.UUID,
+    *,
+    verify: bool = True,
+    widget_origin: str | None = None,
 ) -> HostedTarget:
     if await public_bots_paused(db):
         raise unavailable()
+    widget = isinstance(identifier, uuid.UUID)
+    identity = Bot.public_id == identifier if widget else Bot.hosted_slug == identifier
+    enabled = Bot.widget_enabled if widget else Bot.hosted_link_enabled
     record = (
         await db.execute(
             select(Bot, User)
             .join(User, User.id == Bot.user_id)
             .where(
-                Bot.hosted_slug == slug,
+                identity,
                 Bot.is_enabled.is_(True),
-                Bot.hosted_link_enabled.is_(True),
+                enabled.is_(True),
                 User.is_active.is_(True),
             )
             .execution_options(populate_existing=True)
@@ -120,6 +136,11 @@ async def public_target(
     if record is None:
         raise unavailable()
     bot, owner = record
+    if widget and (
+        not bot.allowed_domain
+        or (widget_origin and widget_origin != bot.allowed_domain)
+    ):
+        raise unavailable()
     sources = await ready_sources(db, bot)
     if not sources or not owner.clerk_user_id:
         raise unavailable()
@@ -127,7 +148,9 @@ async def public_target(
         email = await verify_publisher(owner) if verify else owner.email
     except AuthenticationError:
         raise unavailable() from None
-    return HostedTarget(bot, owner, tuple(sources), False, email)
+    return HostedTarget(
+        bot, owner, tuple(sources), False, email, bot.allowed_domain if widget else None
+    )
 
 
 async def open_session(target: HostedTarget) -> str:
