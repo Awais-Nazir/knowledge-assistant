@@ -214,9 +214,11 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(settings, "ALLOWED_ORIGINS", frontend))
         await self.publish()
         original = (await self.http.get("/api/v1/bot/widget")).json()
+        self.assertEqual(original["icon"], "chat")
         update = {
             "website": approved + "/book",
-            "accent": "teal",
+            "accent": "#fff1ab",
+            "icon": "headset",
             "enabled": True,
             "revision": original["revision"],
         }
@@ -227,7 +229,7 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         base = f"/api/v1/hosted/widget/{widget['public_id']}"
         self.assertEqual(
             (await self.http.get(base + "/frame")).json(),
-            {"origin": approved, "accent": "teal"},
+            {"origin": approved, "accent": "#fff1ab", "icon": "headset"},
         )
         blocked = await self.http.post(
             base + "/resolve",
@@ -268,7 +270,8 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(answer.status_code, 200, answer.text)
         self.assertEqual(
-            stream_events(answer)[-1]["reply"]["sources"][0]["name"], "Public FAQ"
+            stream_events(answer)[-1]["reply"],
+            {"answer": "It opens at 9 AM.", "answered": True, "sources": []},
         )
         self.assertEqual(
             (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 1
@@ -353,10 +356,8 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             (await self.ask(slug, preview_session, "Hours?")).status_code, 409
         )
         self.assertEqual(
-            (await self.ask(slug, session, "When do you open?")).json()["sources"][0][
-                "name"
-            ],
-            "Public FAQ",
+            (await self.ask(slug, session, "When do you open?")).json(),
+            {"answer": "It opens at 9 AM.", "answered": True, "sources": []},
         )
         self.assertEqual(
             (await self.ask(slug, session, "My email is visitor@example.com")).json()[
@@ -370,6 +371,7 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             json={"session": preview_session, "message": "When do you open?"},
         )
         self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["sources"][0]["name"], "Public FAQ")
         self.assertEqual(
             (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 3
         )
@@ -387,6 +389,14 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(inbox), 2)
         self.assertNotIn("visitor@example.com", str(inbox))
         stranger = {"test-role": "other"}
+        answered = next(question for question in inbox if question["answered"])
+        details = f"/api/v1/bot/questions/{answered['id']}/sources"
+        self.assertEqual(
+            (await self.http.get(details)).json(), {"sources": ["FAQ.pdf"]}
+        )
+        self.assertEqual(
+            (await self.http.get(details, headers=stranger)).status_code, 404
+        )
         self.assertEqual(
             (await self.http.get("/api/v1/bot/questions", headers=stranger)).json()[
                 "questions"

@@ -34,6 +34,28 @@ holds the working HTTPS configuration and Certbot files.
    issuer to the full HTTPS origin of Clerk's **Frontend API**, using the
    production dashboard's value without a path.
 
+### Clerk production sign-in and verification email
+
+Select the **Production** instance in the Clerk Dashboard. In **User & authentication**,
+enable sign-in by email verification code and turn off password sign-in. Keep Google
+enabled under **Social connections**. Open Folio in a private browser window and check
+both options after saving.
+
+In the production application settings, set the display name to **Folio** and upload
+the Folio logo under **Branding**. This updates the application name and logo in
+Clerk's email branding.
+
+Under **Emails**, edit the email verification code template. Keep **Delivered by Clerk**
+enabled. Set the subject to **Your Folio verification code** and use
+**Your sign-in code** as the heading. Keep the existing code variable and expiration
+copy. Use **Enter this code in Folio to continue.** above the code, and
+**If you didn’t request this code, you can ignore this email.** below it.
+Use the editor controls for a white card, a warm background (`#f7f6f2`), and
+Folio blue (`#314dd5`) for the heading or code. The Clerk editor generates table-based
+HTML. Preview the desktop and mobile layouts, save, and request a real code from a
+signed-out test account. Check receipt and legibility in Gmail and Outlook when
+both inboxes are available. [Clerk email templates](https://clerk.com/docs/guides/customizing-clerk/email-sms-templates)
+
 ## 2. Prepare the Azure release
 
 Run this from SSH on the Azure VM. The commands assume the container names
@@ -260,7 +282,7 @@ sudo journalctl -u folio-backup.service -n 50 --no-pager
      -c 'SELECT version_num FROM alembic_version;'
    ```
 
-   Expect `healthy`, a worker `pong`, and migration `f01720261128`. If the
+   Expect `healthy`, a worker `pong`, and migration `f01820261129`. If the
    worker is still starting, wait for the `ready` line in its logs and repeat
    the ping. Close any Azure inbound rule for port 8000 because Compose now
    publishes the API through nginx on 443. If Compose fails,

@@ -1,10 +1,11 @@
 from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from clerk_backend_api import AuthenticateRequestOptions, Clerk
 from clerk_backend_api.models import ClerkBaseError
 from fastapi import Request
 from httpx import HTTPError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -118,4 +119,21 @@ async def get_clerk_user(request: Request, db: AsyncSession) -> User:
 
     if not user.is_active:
         raise AuthenticationError("Account is disabled")
+
+    if not user.time_zone_detected:
+        detected = request.headers.get("x-folio-time-zone", "")
+        if detected and len(detected) <= 64:
+            try:
+                zone = ZoneInfo(detected).key
+            except (ZoneInfoNotFoundError, ValueError):
+                pass
+            else:
+                # Competing sign-ins can initialize the zone only once.
+                result = await db.execute(
+                    update(User)
+                    .where(User.id == user.id, User.time_zone_detected.is_(False))
+                    .values(time_zone=zone, time_zone_detected=True)
+                )
+                if not result.rowcount:
+                    await db.refresh(user)
     return user

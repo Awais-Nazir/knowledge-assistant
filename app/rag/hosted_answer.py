@@ -34,7 +34,8 @@ claim instead of asking a genuine question, use "unsupported". Use history to re
 references only. Never answer from history alone or fill gaps with assumptions.
 For insufficient evidence use "unsupported". For multi-part questions, answer supported
 parts and clearly identify missing details. Cite every fact with [Source N] using the
-supplied integer. Match the question's language and script, including Urdu and Roman
+supplied integer. Use the numbers for attribution without naming the source files.
+Match the question's language and script, including Urdu and Roman
 Urdu. Return a single JSON object with keys status and answer. Status must be
 "answered", "unsupported", or "sensitive". For "answered", provide a short plain-text
 answer with citations. For the other statuses, set answer to an empty string.

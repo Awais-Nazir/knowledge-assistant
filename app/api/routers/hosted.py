@@ -1,10 +1,11 @@
 import asyncio
+import re
 import secrets
 import uuid
 from contextlib import aclosing
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, select
@@ -332,6 +333,11 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                     if answer.status == "sensitive"
                     else question,
                     answered=answer.status == "answered",
+                    source_document_ids=list(
+                        dict.fromkeys(
+                            chunks[number - 1].document_id for number in answer.sources
+                        )
+                    ),
                 )
             )
         await db.commit()
@@ -339,7 +345,10 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
         reply = {
             "answer": answer.text,
             "answered": answer.status == "answered",
-            "sources": [
+            "sources": [],
+        }
+        if target.preview:
+            reply["sources"] = [
                 {
                     "number": number,
                     "name": chunks[number - 1].metadata.get(
@@ -348,8 +357,11 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                     "page": chunks[number - 1].metadata.get("page_number"),
                 }
                 for number in answer.sources
-            ],
-        }
+            ]
+        elif answer.status == "answered":
+            reply["answer"] = re.sub(
+                r"[ \t]*\[Source [0-9]{1,2}\]", "", answer.text
+            ).strip()
     except AppException:
         raise
     except Exception:
@@ -397,6 +409,45 @@ async def list_questions(
             for row in rows[:20]
         ],
         "next_offset": offset + 20 if len(rows) == 21 else None,
+    }
+
+
+@owner_router.get("/questions/{question_id}/sources")
+async def question_sources(
+    question_id: uuid.UUID, db: Database, owner: Owner, response: Response
+):
+    bot = await owner_bot(db, owner)
+    question = await db.scalar(
+        select(VisitorQuestion).where(
+            VisitorQuestion.id == question_id,
+            VisitorQuestion.bot_id == bot.id,
+            VisitorQuestion.created_at >= inbox_cutoff(),
+        )
+    )
+    if question is None:
+        raise AppException("Visitor question not found.", 404)
+    response.headers["Cache-Control"] = "private, no-store"
+    document_ids = question.source_document_ids or []
+    if not document_ids:
+        return {"sources": []}
+    documents = dict(
+        (
+            await db.execute(
+                select(Document.id, Document.original_name).where(
+                    Document.id.in_(document_ids),
+                    Document.user_id == owner.id,
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    return {
+        "sources": [
+            documents[identifier]
+            for identifier in document_ids
+            if identifier in documents
+        ]
     }
 
 

@@ -28,6 +28,9 @@ class User(UUIDMixin, TimestampMixin, Base):
     plan: Mapped[str] = mapped_column(String(32), server_default="free")
     plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     time_zone: Mapped[str] = mapped_column(String(64), server_default="UTC")
+    time_zone_detected: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false")
+    )
     full_name: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

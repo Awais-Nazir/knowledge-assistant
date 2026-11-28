@@ -1,12 +1,17 @@
 import re
-from typing import Literal
+from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
+
+from pydantic import StringConstraints
 
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.models.bot import Bot
 
-WidgetAccent = Literal["blue", "teal", "violet", "charcoal"]
+AccentPreset = Literal["blue", "teal", "violet", "charcoal"]
+HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
+WidgetAccent = AccentPreset | Annotated[str, StringConstraints(pattern=HEX_COLOR)]
+WidgetIcon = Literal["chat", "messages", "help", "headset"]
 _HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _LOOPBACK = ("localhost", "127.0.0.1")
 _INVALID_ORIGIN = "Enter a website address, such as https://www.example.com."
@@ -46,4 +51,13 @@ def chat_accent(
     bot: Bot, field: Literal["widget_accent", "hosted_accent"]
 ) -> WidgetAccent:
     accent = bot.colors.get(field)
-    return accent if accent in ("blue", "teal", "violet", "charcoal") else "blue"
+    if isinstance(accent, str) and (
+        accent in get_args(AccentPreset) or re.fullmatch(HEX_COLOR, accent)
+    ):
+        return accent
+    return "blue"
+
+
+def widget_icon(bot: Bot) -> WidgetIcon:
+    icon = bot.colors.get("widget_icon")
+    return icon if icon in get_args(WidgetIcon) else "chat"

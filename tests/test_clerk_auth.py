@@ -113,10 +113,13 @@ class ClerkAuthTests(IsolatedAsyncioTestCase):
             algorithm="RS256",
         )
 
-    async def me(self, **claims):
+    async def me(self, *, time_zone=None, **claims):
+        headers = {"Authorization": f"Bearer {self.token(**claims)}"}
+        if time_zone is not None:
+            headers["X-Folio-Time-Zone"] = time_zone
         return await self.http.get(
             "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {self.token(**claims)}"},
+            headers=headers,
         )
 
     async def test_parallel_first_sign_ins_provision_one_owner_and_one_draft_bot(self):
@@ -135,6 +138,29 @@ class ClerkAuthTests(IsolatedAsyncioTestCase):
                 ),
                 1,
             )
+
+    async def test_existing_utc_workspace_detects_valid_time_zone_once(self):
+        self.assertEqual((await self.me()).status_code, 200)
+        self.assertEqual((await self.me(time_zone="invalid/timezone")).status_code, 200)
+        responses = await asyncio.gather(
+            self.me(time_zone="Asia/Karachi"), self.me(time_zone="Asia/Karachi")
+        )
+        self.assertEqual([response.status_code for response in responses], [200, 200])
+        self.assertEqual((await self.me(time_zone="America/New_York")).status_code, 200)
+        self.assertEqual(
+            (
+                await self.http.patch(
+                    "/api/v1/usage/time-zone", json={"time_zone": "UTC"}
+                )
+            ).status_code,
+            404,
+        )
+        async with self.sessions() as session:
+            owner = await session.scalar(
+                select(User).where(User.clerk_user_id == self.subject)
+            )
+            self.assertEqual(owner.time_zone, "Asia/Karachi")
+            self.assertTrue(owner.time_zone_detected)
 
     async def test_rejects_issuer_origin_pending_expired_and_legacy_sign_in(self):
         for claims in (

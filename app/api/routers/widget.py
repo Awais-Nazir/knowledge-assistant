@@ -19,7 +19,13 @@ from app.services.hosted_chat import (
     unavailable,
     verify_publisher,
 )
-from app.services.widget import WidgetAccent, chat_accent, website_origin
+from app.services.widget import (
+    WidgetAccent,
+    WidgetIcon,
+    chat_accent,
+    website_origin,
+    widget_icon,
+)
 
 router = APIRouter(prefix="/hosted/widget", tags=["website chatbot"])
 owner_router = APIRouter(prefix="/bot/widget", tags=["owner chatbot"])
@@ -28,6 +34,7 @@ owner_router = APIRouter(prefix="/bot/widget", tags=["owner chatbot"])
 class WidgetSettings(BaseModel):
     website: Annotated[str, StringConstraints(max_length=2048)]
     accent: WidgetAccent
+    icon: WidgetIcon | None = None
     enabled: bool
     revision: uuid.UUID
 
@@ -45,6 +52,7 @@ def widget_settings(bot: Bot) -> dict:
         "public_id": bot.public_id,
         "origin": bot.allowed_domain,
         "accent": chat_accent(bot, "widget_accent"),
+        "icon": widget_icon(bot),
         "enabled": bot.widget_enabled,
         "revision": bot.widget_revision,
         "last_seen_at": bot.widget_last_seen_at,
@@ -78,7 +86,11 @@ async def save_widget_settings(data: WidgetSettings, db: Database, owner: Owner)
     bot.widget_enabled = data.enabled
     if data.enabled:
         bot.is_enabled = True
-    bot.colors = {**bot.colors, "widget_accent": data.accent}
+    bot.colors = {
+        **bot.colors,
+        "widget_accent": data.accent,
+        "widget_icon": data.icon or widget_icon(bot),
+    }
     bot.widget_revision = uuid.uuid4()
     await db.commit()
     return widget_settings(bot)
@@ -90,6 +102,7 @@ async def widget_frame_config(public_id: uuid.UUID, db: Database):
     return {
         "origin": target.widget_origin,
         "accent": chat_accent(target.bot, "widget_accent"),
+        "icon": widget_icon(target.bot),
     }
 
 
