@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.models import Bot, BotSource, Document, DocumentChunk, DocumentStatus, User
@@ -174,6 +175,16 @@ class RetrievalScopeDatabaseTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 await document_ids(PublishedBotScope(second.id, first_bot.id)), set()
+            )
+
+            await db.execute(
+                update(DocumentChunk)
+                .where(DocumentChunk.document_id == published.id)
+                .values(embedding=None)
+            )
+            self.assertEqual(
+                await document_ids(PublishedBotScope(first.id, first_bot.id)),
+                {published.id},
             )
 
             source = await db.get(BotSource, (first_bot.id, published.id))

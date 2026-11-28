@@ -65,7 +65,7 @@ async def hybrid_retrieve(
     eligible_chunks = f"""
         FROM document_chunks AS c
         JOIN documents AS d ON d.id = c.document_id AND d.user_id = c.user_id
-        WHERE {document_filter} AND c.embedding IS NOT NULL
+        WHERE {document_filter}
     """
     if published:
         # Rank the bot's eligible vectors exactly. The global approximate index
@@ -73,13 +73,13 @@ async def hybrid_retrieve(
         dense_prefix = f"""
             WITH bot_chunks AS MATERIALIZED (
                 SELECT c.id, c.document_id, c.content, c.metadata, c.embedding
-                {eligible_chunks}
+                {eligible_chunks} AND c.embedding IS NOT NULL
             )
         """
         dense_source = "FROM bot_chunks AS c"
     else:
         dense_prefix = ""
-        dense_source = eligible_chunks
+        dense_source = eligible_chunks + " AND c.embedding IS NOT NULL"
 
     query_vector = await embedder.embed_query(query)
     vector_str = f"[{','.join(str(x) for x in query_vector)}]"

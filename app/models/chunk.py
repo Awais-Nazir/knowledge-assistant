@@ -65,3 +65,14 @@ class DocumentChunk(UUIDMixin, TimestampMixin, Base):
     document: Mapped["Document"] = relationship(
         back_populates="chunks",
     )
+
+
+class LegacyChunkEmbedding(Base):
+    """Original vectors retained when a legacy workspace upgrades its index."""
+
+    __tablename__ = "legacy_chunk_embeddings"
+
+    chunk_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("document_chunks.id", ondelete="CASCADE"), primary_key=True
+    )
+    embedding: Mapped[list[float]] = mapped_column(Vector(384))
