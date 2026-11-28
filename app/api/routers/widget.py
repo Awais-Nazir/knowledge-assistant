@@ -35,6 +35,7 @@ class WidgetSettings(BaseModel):
     website: Annotated[str, StringConstraints(max_length=2048)]
     accent: WidgetAccent
     icon: WidgetIcon | None = None
+    apply_to_chat: bool = False
     enabled: bool
     revision: uuid.UUID
 
@@ -52,6 +53,7 @@ def widget_settings(bot: Bot) -> dict:
         "public_id": bot.public_id,
         "origin": bot.allowed_domain,
         "accent": chat_accent(bot, "widget_accent"),
+        "hosted_accent": chat_accent(bot, "hosted_accent"),
         "icon": widget_icon(bot),
         "enabled": bot.widget_enabled,
         "revision": bot.widget_revision,
@@ -91,6 +93,8 @@ async def save_widget_settings(data: WidgetSettings, db: Database, owner: Owner)
         "widget_accent": data.accent,
         "widget_icon": data.icon or widget_icon(bot),
     }
+    if data.apply_to_chat:
+        bot.colors = {**bot.colors, "hosted_accent": data.accent}
     bot.widget_revision = uuid.uuid4()
     await db.commit()
     return widget_settings(bot)

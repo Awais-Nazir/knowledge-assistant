@@ -219,12 +219,21 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             "website": approved + "/book",
             "accent": "#fff1ab",
             "icon": "headset",
+            "apply_to_chat": True,
             "enabled": True,
             "revision": original["revision"],
         }
         configured = await self.http.put("/api/v1/bot/widget", json=update)
         self.assertEqual(configured.status_code, 200, configured.text)
         widget = configured.json()
+        self.assertEqual(widget["hosted_accent"], "#fff1ab")
+        link_profile = await self.http.post(
+            "/api/v1/hosted/resolve",
+            json={"slug": (await self.http.get("/api/v1/bot")).json()["hosted_slug"]},
+        )
+        self.assertEqual(link_profile.status_code, 200)
+        self.assertEqual(link_profile.json()["hosted_accent"], "#fff1ab")
+        self.assertEqual(link_profile.json()["icon"], "headset")
         self.assertIsNone(widget["last_seen_at"])
         base = f"/api/v1/hosted/widget/{widget['public_id']}"
         self.assertEqual(

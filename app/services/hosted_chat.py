@@ -19,7 +19,7 @@ from app.models.hosted import PublicBotControl
 from app.models.user import User
 from app.rag.hosted_answer import DEFAULT_FALLBACK
 from app.services.clerk_auth import verified_clerk_profile
-from app.services.widget import chat_accent
+from app.services.widget import chat_accent, widget_icon
 
 VISITOR_RETENTION = timedelta(days=7)
 SESSION_SECONDS = 30 * 60
@@ -77,6 +77,7 @@ def public_profile(bot: Bot) -> dict[str, str]:
         "greeting": bot.greeting or DEFAULT_GREETING,
         "fallback_message": bot.fallback_message or DEFAULT_FALLBACK,
         "hosted_accent": chat_accent(bot, "hosted_accent"),
+        "icon": widget_icon(bot),
     }
 
 
