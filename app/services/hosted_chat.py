@@ -19,11 +19,12 @@ from app.models.hosted import PublicBotControl
 from app.models.user import User
 from app.rag.hosted_answer import DEFAULT_FALLBACK
 from app.services.clerk_auth import verified_clerk_profile
+from app.services.widget import chat_accent
 
 VISITOR_RETENTION = timedelta(days=7)
 SESSION_SECONDS = 30 * 60
-DEFAULT_GREETING = "Hi! Ask about opening hours, appointments, or finding the clinic."
-DEFAULT_NAME = "Clinic assistant"
+DEFAULT_GREETING = "Hi! What can I help you find?"
+DEFAULT_NAME = "Chat assistant"
 
 
 def unavailable() -> AppException:
@@ -72,8 +73,10 @@ async def verify_publisher(owner: User) -> str:
 def public_profile(bot: Bot) -> dict[str, str]:
     return {
         "display_name": bot.display_name or DEFAULT_NAME,
+        "subtitle": bot.colors.get("subtitle", ""),
         "greeting": bot.greeting or DEFAULT_GREETING,
         "fallback_message": bot.fallback_message or DEFAULT_FALLBACK,
+        "hosted_accent": chat_accent(bot, "hosted_accent"),
     }
 
 

@@ -46,6 +46,7 @@ async def product_info():
         "max_pdf_pages": FREE_LIMITS.stored_pdf_pages,
         "max_documents": FREE_LIMITS.stored_pdf_pages,
         "max_uploads_per_day": FREE_LIMITS.uploads_per_day,
+        "max_messages_per_day": FREE_LIMITS.messages_per_day,
         "max_document_chunks": settings.MAX_DOCUMENT_CHUNKS,
         "formats": ["PDF"],
         "ocr_supported": False,

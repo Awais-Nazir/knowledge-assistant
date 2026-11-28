@@ -42,6 +42,8 @@ def website_origin(value: str) -> str:
     raise AppException(_INVALID_ORIGIN, 422, "WIDGET_INVALID_SITE")
 
 
-def widget_accent(bot: Bot) -> WidgetAccent:
-    accent = bot.colors.get("widget_accent")
+def chat_accent(
+    bot: Bot, field: Literal["widget_accent", "hosted_accent"]
+) -> WidgetAccent:
+    accent = bot.colors.get(field)
     return accent if accent in ("blue", "teal", "violet", "charcoal") else "blue"

@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase, skipUnless
@@ -29,6 +31,14 @@ from app.services.widget import website_origin
 
 TEST_DB = os.environ.get("FOLIO_TEST_DATABASE_URL")
 TEST_REDIS = os.environ.get("FOLIO_TEST_REDIS_URL")
+
+
+def stream_events(response):
+    return [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
 
 
 class WebsiteOriginTests(IsolatedAsyncioTestCase):
@@ -252,10 +262,14 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         }
         await self.http.put("/api/v1/bot/hosted-link", json={"enabled": False})
         answer = await self.http.post(
-            base + "/chat", json=payload, headers={"origin": frontend}
+            base + "/chat",
+            json=payload,
+            headers={"origin": frontend, "accept": "text/event-stream"},
         )
         self.assertEqual(answer.status_code, 200, answer.text)
-        self.assertEqual(answer.json()["sources"][0]["name"], "Public FAQ")
+        self.assertEqual(
+            stream_events(answer)[-1]["reply"]["sources"][0]["name"], "Public FAQ"
+        )
         self.assertEqual(
             (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 1
         )
@@ -450,4 +464,87 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.json()["error_code"], "DAILY_MESSAGE_LIMIT")
         self.assertEqual(
             (await self.http.get("/api/v1/bot/questions")).json()["questions"], []
+        )
+
+    async def test_hosted_appearance_survives_legacy_updates(self):
+        slug = await self.publish()
+        current = (await self.http.get("/api/v1/bot")).json()
+        updated = await self.http.put(
+            "/api/v1/bot",
+            json={
+                **current,
+                "subtitle": "  Booking and opening hours  ",
+                "hosted_accent": "violet",
+            },
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual((await self.settings([self.public])).status_code, 200)
+        profile = (
+            await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
+        ).json()
+        self.assertEqual(profile["subtitle"], "Booking and opening hours")
+        self.assertEqual(profile["hosted_accent"], "violet")
+        self.assertEqual(
+            (await self.http.get("/api/v1/bot/widget")).json()["accent"], "blue"
+        )
+
+    async def test_stream_withholds_unvalidated_provider_text_and_refunds(self):
+        slug = await self.publish()
+        session = await self.visitor(slug)
+
+        async def malformed(**kwargs):
+            yield '{"status":"answered","answer":"Unvalidated provider draft'
+
+        self.model.return_value.generate.side_effect = malformed
+        reply = await self.http.post(
+            "/api/v1/hosted/chat",
+            json={"slug": slug, "session": session, "message": "Hours?"},
+            headers={"accept": "text/event-stream"},
+        )
+        self.assertEqual(reply.status_code, 200)
+        self.assertNotIn("Unvalidated provider draft", reply.text)
+        self.assertEqual(
+            [event["type"] for event in stream_events(reply)],
+            ["progress", "progress", "error"],
+        )
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 0
+        )
+        self.assertEqual(
+            (await self.http.get("/api/v1/bot/questions")).json()["questions"], []
+        )
+
+    async def test_twenty_independent_visitor_turns_share_the_allowance(self):
+        slug = await self.publish()
+        second_visitor = await self.enterAsyncContext(
+            AsyncClient(
+                transport=ASGITransport(app=app, client=(f"test-{uuid4()}", 12345)),
+                base_url="http://folio.test",
+            )
+        )
+        sessions = [await self.visitor(slug) for _ in range(20)]
+
+        async def ask(client, session):
+            return await client.post(
+                "/api/v1/hosted/chat",
+                json={"slug": slug, "session": session, "message": "Hours?"},
+                headers={"accept": "text/event-stream"},
+            )
+
+        replies = await asyncio.gather(
+            *(
+                ask(self.http if index < 10 else second_visitor, session)
+                for index, session in enumerate(sessions)
+            )
+        )
+        for reply in replies:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.headers["x-accel-buffering"], "no")
+            events = stream_events(reply)
+            self.assertEqual(
+                [event["type"] for event in events], ["progress", "progress", "reply"]
+            )
+            self.assertTrue(events[-1]["reply"]["answered"])
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 20
         )

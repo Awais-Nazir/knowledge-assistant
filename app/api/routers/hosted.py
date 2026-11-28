@@ -1,9 +1,11 @@
 import asyncio
 import secrets
 import uuid
+from contextlib import aclosing
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +15,7 @@ from app.core.database import get_db
 from app.core.exceptions import AppException
 from app.core.plans import MAX_QUESTION_LENGTH, account_plan
 from app.core.rate_limit import rate_limit
+from app.core.sse import encode_event
 from app.models.bot import Bot, BotSource
 from app.models.document import Document, DocumentStatus
 from app.models.hosted import PublicBotAudit, PublicBotControl, VisitorQuestion
@@ -34,6 +37,7 @@ from app.services.hosted_chat import (
     verify_publisher,
 )
 from app.services.usage_quota import reserve_daily_usage
+from app.services.widget import WidgetAccent
 from app.workers.usage_tasks import finish_message
 
 router = APIRouter(prefix="/hosted", tags=["hosted chat"])
@@ -71,6 +75,10 @@ class BotSettings(BaseModel):
     fallback_message: Annotated[
         str, StringConstraints(strip_whitespace=True, max_length=300)
     ]
+    subtitle: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None
+    ) = None
+    hosted_accent: WidgetAccent | None = None
     source_ids: list[uuid.UUID] = Field(max_length=100)
     confirm_public: bool = False
     revision: uuid.UUID
@@ -139,6 +147,11 @@ async def save_settings(data: BotSettings, db: Database, owner: Owner):
         raise AppException("Select only ready documents from your workspace.", 422)
     for field in ("display_name", "greeting", "fallback_message"):
         setattr(bot, field, getattr(data, field) or None)
+    appearance = data.model_dump(
+        include={"subtitle", "hosted_accent"}, exclude_none=True
+    )
+    if appearance:
+        bot.colors = {**bot.colors, **appearance}
     if current_ids != new_ids:
         await db.execute(delete(BotSource).where(BotSource.bot_id == bot.id))
         db.add_all(
@@ -188,9 +201,9 @@ async def start_preview(db: Database, owner: Owner):
 
 
 @owner_router.post("/preview/chat")
-async def preview_chat(data: Question, db: Database, owner: Owner):
+async def preview_chat(data: Question, request: Request, db: Database, owner: Owner):
     target = await preview_target(db, owner)
-    return await reply(data, db, target)
+    return await chat_response(request, data, db, target)
 
 
 @router.post("/resolve")
@@ -207,10 +220,49 @@ async def hosted_chat(data: VisitorQuestionRequest, request: Request, db: Databa
     await rate_limit("folio:hosted:chat", ip, 24, 60)
     await rate_limit("folio:hosted:bot-ip", f"{data.slug}:{ip}", 12, 60)
     target = await public_target(db, data.slug)
-    return await reply(data, db, target)
+    return await chat_response(request, data, db, target)
 
 
-async def reply(data: Question, db: AsyncSession, target: HostedTarget):
+async def chat_response(
+    request: Request, data: Question, db: AsyncSession, target: HostedTarget
+):
+    events = reply_events(data, db, target)
+    accepts_stream = any(
+        media_type.split(";", 1)[0].strip().lower() == "text/event-stream"
+        for media_type in request.headers.get("accept", "").split(",")
+    )
+    if not accepts_stream:
+        async with aclosing(events):
+            async for event in events:
+                if event["type"] == "reply":
+                    return event["reply"]
+
+    async def event_stream():
+        try:
+            async with aclosing(events):
+                async for event in events:
+                    yield encode_event(event)
+        except AppException as exc:
+            yield encode_event(
+                {"type": "error", "message": exc.message, "error_code": exc.error_code}
+            )
+        except Exception:
+            # Keep request content and provider diagnostics out of visitor responses.
+            yield encode_event(
+                {
+                    "type": "error",
+                    "message": "The answer could not be completed. Please try again.",
+                }
+            )
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
     key = target.session_key(data.session)
     await rate_limit("folio:hosted:turns", key, 6, 60)
     owner = target.owner
@@ -222,6 +274,7 @@ async def reply(data: Question, db: AsyncSession, target: HostedTarget):
             reservation = await reserve_daily_usage(
                 owner.id, owner.time_zone, "messages", limits.messages_per_day
             )
+            yield {"type": "progress", "stage": "searching"}
             with ai_usage_context(target.surface, owner.id, owner.time_zone):
                 async with asyncio.timeout(70):
                     question = data.message
@@ -240,6 +293,8 @@ async def reply(data: Question, db: AsyncSession, target: HostedTarget):
                         )
                         scope = PublishedBotScope(owner.id, target.bot.id)
                         chunks = await rank_chunks(db, query, scope)
+                    if chunks:
+                        yield {"type": "progress", "stage": "writing"}
                     answer = await answer_hosted(
                         question,
                         chunks,
@@ -278,7 +333,7 @@ async def reply(data: Question, db: AsyncSession, target: HostedTarget):
             )
         await db.commit()
         completed = True
-        return {
+        reply = {
             "answer": answer.text,
             "answered": answer.status == "answered",
             "sources": [
@@ -308,6 +363,7 @@ async def reply(data: Question, db: AsyncSession, target: HostedTarget):
                 limit=limits.messages_per_day,
                 time_zone=owner.time_zone,
             )
+    yield {"type": "reply", "reply": reply}
 
 
 @owner_router.get("/questions")

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy import func, or_, update
 
-from app.api.routers.hosted import Database, Owner, Question, owner_bot, reply
+from app.api.routers.hosted import Database, Owner, Question, chat_response, owner_bot
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.core.rate_limit import rate_limit
@@ -19,7 +19,7 @@ from app.services.hosted_chat import (
     unavailable,
     verify_publisher,
 )
-from app.services.widget import WidgetAccent, website_origin, widget_accent
+from app.services.widget import WidgetAccent, chat_accent, website_origin
 
 router = APIRouter(prefix="/hosted/widget", tags=["website chatbot"])
 owner_router = APIRouter(prefix="/bot/widget", tags=["owner chatbot"])
@@ -44,7 +44,7 @@ def widget_settings(bot: Bot) -> dict:
     return {
         "public_id": bot.public_id,
         "origin": bot.allowed_domain,
-        "accent": widget_accent(bot),
+        "accent": chat_accent(bot, "widget_accent"),
         "enabled": bot.widget_enabled,
         "revision": bot.widget_revision,
         "last_seen_at": bot.widget_last_seen_at,
@@ -87,7 +87,10 @@ async def save_widget_settings(data: WidgetSettings, db: Database, owner: Owner)
 @router.get("/{public_id}/frame")
 async def widget_frame_config(public_id: uuid.UUID, db: Database):
     target = await public_target(db, public_id, verify=False)
-    return {"origin": target.widget_origin, "accent": widget_accent(target.bot)}
+    return {
+        "origin": target.widget_origin,
+        "accent": chat_accent(target.bot, "widget_accent"),
+    }
 
 
 def widget_client(request: Request) -> str:
@@ -138,4 +141,4 @@ async def widget_chat(
     await rate_limit("folio:hosted:chat", client, 24, 60)
     await rate_limit("folio:hosted:bot-ip", f"{public_id}:{client}", 12, 60)
     target = await public_target(db, public_id, widget_origin=data.origin)
-    return await reply(data, db, target)
+    return await chat_response(request, data, db, target)

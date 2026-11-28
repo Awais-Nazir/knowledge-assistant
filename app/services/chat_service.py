@@ -1,6 +1,7 @@
 import logging
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,31 +115,28 @@ class ChatService:
         )
         await db.commit()
 
-        # run RAG pipeline — returns async generator
-        citations = []
-        stream = await run_rag_pipeline(
-            db=db,
-            query=data.message,
-            scope=PrivateDocumentScope(
-                user_id=user.id,
-                document_ids=tuple(data.document_ids)
-                if data.document_ids is not None
-                else None,
-            ),
-            memory_summary=memory_summary,
-            recent_messages=recent_messages,
-            citations=citations,
-        )
-
-        # collect full response while streaming
-        full_response = []
-
         async def _stream_and_save():
             yield {"type": "session", "session_id": str(session.id)}
+            citations = []
+            stream = await run_rag_pipeline(
+                db=db,
+                query=data.message,
+                scope=PrivateDocumentScope(
+                    user_id=user.id,
+                    document_ids=tuple(data.document_ids)
+                    if data.document_ids is not None
+                    else None,
+                ),
+                memory_summary=memory_summary,
+                recent_messages=recent_messages,
+                citations=citations,
+            )
             yield {"type": "sources", "citations": citations}
-            async for token in stream:
-                full_response.append(token)
-                yield {"type": "token", "content": token}
+            full_response = []
+            async with aclosing(stream):
+                async for token in stream:
+                    full_response.append(token)
+                    yield {"type": "token", "content": token}
 
             # after streaming completes — save assistant message
             complete_response = "".join(full_response)

@@ -273,6 +273,28 @@ print("Queued the 80% and 100% test alerts.")
 PY
 ```
 
+### Verify streaming before inviting pilot users
+
+- Ask one question in private chat, the signed-in preview, the shared link,
+  and the website bubble. Use a dedicated account and a fictional PDF. In
+  the browser's Network panel, the answer request should return
+  `Content-Type: text/event-stream`. Private chat should deliver token events.
+  Public chat and preview should deliver progress events followed by the
+  checked answer and its citations.
+- Confirm that the meter charges each successful turn once. Check that the
+  public turns reach the Questions inbox and that the preview stays out.
+- Point the uptime monitor at the HTTPS `/health` endpoint. Alert on a
+  non-200 result or sustained timeout. Keep the monitor unauthenticated and
+  exclude visitor traffic and document content from monitoring payloads.
+- For the 20-chat check, use a staging deployment with the pilot VM's
+  resource limits, test accounts and a fictional PDF. Use separate visitor
+  sessions and at least two test bots so the per-IP, per-bot limit stays
+  active. Upload a PDF during the run. Record time to first event and final
+  answer, error counts, peak memory, swap, and CPU credits if applicable.
+  Repeat on a larger VM if the test shows insufficient headroom. Local
+  regression tests use a simulated provider to exercise concurrency and
+  charging independently of this capacity check.
+
 ## 5. Recovery decision
 
 Keep the original worktree, previous Vercel deployment, previous image IDs,
