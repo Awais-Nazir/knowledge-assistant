@@ -79,6 +79,10 @@ cp .env.example .env
 
 Open `.env` and set at least `SECRET_KEY` and `OPENAI_API_KEY`. The database and Redis URLs already match the Docker Compose file. Don't commit your real `.env`.
 
+For the optional local Hugging Face embedder, install its dependencies with
+`uv sync --extra dev --extra huggingface`. The production image uses OpenAI
+embeddings and leaves out the local model dependencies.
+
 Start PostgreSQL and Redis, then apply the migrations:
 
 ```bash

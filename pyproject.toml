@@ -20,7 +20,7 @@ dependencies = [
     "celery[redis]>=5.4.0",       # background task queue
 
     # ── Auth ───────────────────────────────────────────────────
-    "python-jose[cryptography]>=3.3.0",  # JWT encode/decode
+    "PyJWT>=2.15.1",             # legacy HS256 tokens
     "bcrypt>=4.0.0",            # password hashing
     "clerk-backend-api>=7.1.1",
 
@@ -30,16 +30,15 @@ dependencies = [
     "python-dotenv>=1.0.0",       # loads .env file
     'pydantic[email]',
     # ── File handling ──────────────────────────────────────────
-    "python-multipart>=0.0.9",    # required for FastAPI file uploads
+    "python-multipart>=0.0.31",   # required for FastAPI file uploads
     "aiofiles>=23.0.0",           # async file read/write
 
     # ── Document parsing ───────────────────────────────────────
-    "pypdf>=4.0.0",               # PDF text extraction
+    "pypdf>=6.21.4",              # PDF text extraction
     "python-docx>=1.1.0",         # DOCX text extraction
 
     # ── RAG — Embeddings ───────────────────────────────────────
     "openai>=1.35.0",             # OpenAI embeddings + LLM
-    "sentence-transformers>=3.0.0", # HuggingFace local embeddings
     "rank-bm25>=0.2.2",           # BM25 sparse index
 
     # ── RAG — Reranking ────────────────────────────────────────
@@ -53,6 +52,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+huggingface = ["sentence-transformers>=3.0.0"]
 dev = [
     # ── Testing ────────────────────────────────────────────────
     "pytest>=8.0.0",

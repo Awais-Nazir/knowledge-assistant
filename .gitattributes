@@ -1,1 +1,2 @@
 tests/fixtures/policy-pages.pdf binary
+deployment/*.sh text eol=lf

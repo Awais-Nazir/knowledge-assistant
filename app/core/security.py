@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
+from jwt import ExpiredSignatureError, InvalidTokenError
 
 from app.core.config import settings
 from app.core.exceptions import AuthenticationError, TokenExpiredError
@@ -62,7 +63,7 @@ def decode_token(token: str, expected_type: str = "access") -> dict[str, Any]:
         if payload.get("type") != expected_type:
             raise AuthenticationError("Invalid token type")
         return payload
-    except JWTError as e:
-        if "expired" in str(e).lower():
-            raise TokenExpiredError()
-        raise AuthenticationError("Invalid token")
+    except ExpiredSignatureError:
+        raise TokenExpiredError() from None
+    except InvalidTokenError:
+        raise AuthenticationError("Invalid token") from None

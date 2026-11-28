@@ -11,8 +11,9 @@ COPY pyproject.toml uv.lock ./
 # install dependencies
 RUN uv sync --frozen --no-dev
 
-# copy application code
-COPY . .
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
 
 # create uploads directory
 RUN mkdir -p uploads
