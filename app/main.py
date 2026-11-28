@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -10,6 +12,9 @@ from app.api.routers.auth import router as auth_router
 from app.api.routers.chat import router as chat_router
 from app.api.routers.documents import router as documents_router
 from app.api.routers.health import router as health_router
+from app.api.routers.hosted import admin_router
+from app.api.routers.hosted import owner_router as bot_router
+from app.api.routers.hosted import router as hosted_router
 from app.api.routers.public import router as public_router
 from app.api.routers.recovery import router as recovery_router
 from app.api.routers.usage import router as usage_router
@@ -48,6 +53,31 @@ app = FastAPI(
 
 # ── Middleware ─────────────────────────────────────────────────
 app.add_middleware(RequestLoggingMiddleware)
+
+
+@app.middleware("http")
+async def hosted_privacy_headers(request: Request, call_next):
+    path = request.url.path
+    visitor_route = path.startswith("/api/v1/hosted/")
+    if visitor_route and request.method == "POST":
+        length = request.headers.get("content-length", "")
+        if (
+            not length.isascii()
+            or not length.isdecimal()
+            or len(length) > 4
+            or int(length) > 4096
+        ):
+            return JSONResponse(
+                status_code=413, content={"message": "Chat request is too large."}
+            )
+    response = await call_next(request)
+    if visitor_route or path.startswith("/api/v1/bot"):
+        response.headers["Cache-Control"] = "no-store"
+    if visitor_route:
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins_list,
@@ -58,6 +88,16 @@ app.add_middleware(
 
 
 # ── Exception handlers ─────────────────────────────────────────
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith(("/api/v1/hosted/", "/api/v1/bot/preview")):
+        return JSONResponse(
+            status_code=422,
+            content={"message": "Check your chat request and try again."},
+        )
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.exception_handler(AppException)
 async def app_exception_handler(request: Request, exc: AppException):
     logger.warning(
@@ -102,3 +142,6 @@ app.include_router(legacy_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
 app.include_router(usage_router, prefix="/api/v1")
+app.include_router(hosted_router, prefix="/api/v1")
+app.include_router(bot_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api/v1")

@@ -1,0 +1,368 @@
+import asyncio
+import secrets
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_active_user, require_admin
+from app.core.database import get_db
+from app.core.exceptions import AppException
+from app.core.plans import MAX_QUESTION_LENGTH, account_plan
+from app.core.rate_limit import rate_limit
+from app.models.bot import Bot, BotSource
+from app.models.document import Document, DocumentStatus
+from app.models.hosted import PublicBotAudit, PublicBotControl, VisitorQuestion
+from app.models.user import User
+from app.rag.hosted_answer import CONTACT_DETAILS, PRIVATE_QUESTION, answer_hosted
+from app.rag.hybrid_retriever import PublishedBotScope
+from app.rag.pipeline import rank_chunks
+from app.services.ai_usage import ai_usage_context
+from app.services.hosted_chat import (
+    HostedTarget,
+    inbox_cutoff,
+    open_session,
+    public_bots_paused,
+    public_profile,
+    public_target,
+    ready_sources,
+    session_expired,
+    session_history,
+    verify_publisher,
+)
+from app.services.usage_quota import reserve_daily_usage
+from app.workers.usage_tasks import finish_message
+
+router = APIRouter(prefix="/hosted", tags=["hosted chat"])
+owner_router = APIRouter(prefix="/bot", tags=["owner chatbot"])
+admin_router = APIRouter(prefix="/admin/public-bots", tags=["admin"])
+Owner = Annotated[User, Depends(get_current_active_user)]
+Admin = Annotated[User, Depends(require_admin)]
+Database = Annotated[AsyncSession, Depends(get_db)]
+ChatToken = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
+
+
+class HostedLink(BaseModel):
+    slug: ChatToken
+
+
+class Question(BaseModel):
+    session: ChatToken
+    message: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=MAX_QUESTION_LENGTH
+        ),
+    ]
+
+
+class VisitorQuestionRequest(Question, HostedLink):
+    pass
+
+
+class BotSettings(BaseModel):
+    display_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=100)
+    ]
+    greeting: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+    fallback_message: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=300)
+    ]
+    source_ids: list[uuid.UUID] = Field(max_length=100)
+    confirm_public: bool = False
+    revision: uuid.UUID
+
+
+class PublishRequest(BaseModel):
+    enabled: bool
+
+
+class AdminState(BaseModel):
+    paused: bool
+
+
+async def owner_bot(db: AsyncSession, owner: User, *, lock: bool = False) -> Bot:
+    query = (
+        select(Bot)
+        .where(Bot.user_id == owner.id)
+        .execution_options(populate_existing=True)
+    )
+    bot = await db.scalar(query.with_for_update() if lock else query)
+    if bot is None:
+        raise AppException("Your workspace chatbot is unavailable.", 404)
+    return bot
+
+
+async def owner_profile(db: AsyncSession, owner: User, bot: Bot) -> dict:
+    return {
+        **public_profile(bot),
+        "source_ids": await ready_sources(db, bot),
+        "hosted_slug": bot.hosted_slug,
+        "enabled": bot.is_enabled and bot.hosted_link_enabled,
+        "paused": await public_bots_paused(db),
+        "revision": bot.publication_revision,
+        "can_publish": bool(owner.clerk_user_id),
+    }
+
+
+@owner_router.get("")
+async def read_settings(db: Database, owner: Owner):
+    return await owner_profile(db, owner, await owner_bot(db, owner))
+
+
+@owner_router.put("")
+async def save_settings(data: BotSettings, db: Database, owner: Owner):
+    bot = await owner_bot(db, owner, lock=True)
+    if bot.publication_revision != data.revision:
+        raise AppException("Settings changed. Reload this page and try again.", 409)
+    current_ids = set(await ready_sources(db, bot))
+    new_ids = set(data.source_ids)
+    if new_ids - current_ids and not data.confirm_public:
+        raise AppException(
+            "Confirm that visitors may see excerpts from the selected files.", 422
+        )
+    verified_ids = set(
+        await db.scalars(
+            select(Document.id)
+            .where(
+                Document.id.in_(new_ids),
+                Document.user_id == owner.id,
+                Document.status == DocumentStatus.READY,
+            )
+            .with_for_update(read=True)
+        )
+    )
+    if new_ids != verified_ids:
+        raise AppException("Select only ready documents from your workspace.", 422)
+    for field in ("display_name", "greeting", "fallback_message"):
+        setattr(bot, field, getattr(data, field) or None)
+    if current_ids != new_ids:
+        await db.execute(delete(BotSource).where(BotSource.bot_id == bot.id))
+        db.add_all(
+            BotSource(bot_id=bot.id, user_id=owner.id, document_id=source_id)
+            for source_id in new_ids
+        )
+    if not new_ids:
+        bot.hosted_link_enabled = False
+    bot.publication_revision = uuid.uuid4()
+    await db.flush()
+    result = await owner_profile(db, owner, bot)
+    await db.commit()
+    return result
+
+
+@owner_router.put("/hosted-link")
+async def set_hosted_link(data: PublishRequest, db: Database, owner: Owner):
+    if data.enabled:
+        await verify_publisher(owner)
+    bot = await owner_bot(db, owner, lock=True)
+    if data.enabled and not await ready_sources(db, bot):
+        raise AppException("Select at least one ready document before publishing.", 422)
+    if data.enabled != bot.hosted_link_enabled:
+        bot.hosted_link_enabled = data.enabled
+        bot.publication_revision = uuid.uuid4()
+        if data.enabled:
+            bot.hosted_slug = secrets.token_urlsafe(32)
+            bot.is_enabled = True
+    await db.flush()
+    result = await owner_profile(db, owner, bot)
+    await db.commit()
+    return result
+
+
+async def preview_target(db: AsyncSession, owner: User) -> HostedTarget:
+    bot = await owner_bot(db, owner)
+    sources = await ready_sources(db, bot)
+    if not sources:
+        raise AppException("Select a ready document to preview your chatbot.", 422)
+    return HostedTarget(bot, owner, tuple(sources), True, owner.email)
+
+
+@owner_router.post("/preview")
+async def start_preview(db: Database, owner: Owner):
+    target = await preview_target(db, owner)
+    return {**public_profile(target.bot), "session": await open_session(target)}
+
+
+@owner_router.post("/preview/chat")
+async def preview_chat(data: Question, db: Database, owner: Owner):
+    target = await preview_target(db, owner)
+    return await reply(data, db, target)
+
+
+@router.post("/resolve")
+async def resolve_link(data: HostedLink, request: Request, db: Database):
+    ip = request.client.host if request.client else "unknown"
+    await rate_limit("folio:hosted:resolve", ip, 60, 60)
+    target = await public_target(db, data.slug)
+    return {**public_profile(target.bot), "session": await open_session(target)}
+
+
+@router.post("/chat")
+async def hosted_chat(data: VisitorQuestionRequest, request: Request, db: Database):
+    ip = request.client.host if request.client else "unknown"
+    await rate_limit("folio:hosted:chat", ip, 24, 60)
+    await rate_limit("folio:hosted:bot-ip", f"{data.slug}:{ip}", 12, 60)
+    target = await public_target(db, data.slug)
+    return await reply(data, db, target)
+
+
+async def reply(data: Question, db: AsyncSession, target: HostedTarget):
+    key = target.session_key(data.session)
+    await rate_limit("folio:hosted:turns", key, 6, 60)
+    owner = target.owner
+    _, limits = account_plan(owner)
+    reservation = None
+    completed = False
+    try:
+        async with session_history(key) as history:
+            reservation = await reserve_daily_usage(
+                owner.id, owner.time_zone, "messages", limits.messages_per_day
+            )
+            with ai_usage_context(
+                "hosted_preview" if target.preview else "hosted_chat",
+                owner.id,
+                owner.time_zone,
+            ):
+                async with asyncio.timeout(70):
+                    question = data.message
+                    chunks = []
+                    if not CONTACT_DETAILS.search(question):
+                        previous = next(
+                            (
+                                message["content"]
+                                for message in reversed(history)
+                                if message["role"] == "user"
+                            ),
+                            "",
+                        )
+                        query = (
+                            f"{question}\n{previous}"[:750] if previous else question
+                        )
+                        scope = PublishedBotScope(owner.id, target.bot.id)
+                        chunks = await rank_chunks(db, query, scope)
+                    answer = await answer_hosted(
+                        question,
+                        chunks,
+                        history,
+                        public_profile(target.bot)["fallback_message"],
+                    )
+            if target.preview:
+                current = await preview_target(db, owner)
+            else:
+                current = await public_target(db, target.bot.hosted_slug, verify=False)
+            if current.session_key(data.session) != key:
+                raise session_expired()
+            if answer.status == "answered":
+                history.extend(
+                    [
+                        {"role": "user", "content": question},
+                        {"role": "assistant", "content": answer.text},
+                    ]
+                )
+        if not target.preview:
+            db.add(
+                VisitorQuestion(
+                    bot_id=target.bot.id,
+                    question=PRIVATE_QUESTION
+                    if answer.status == "sensitive"
+                    else question,
+                    answered=answer.status == "answered",
+                )
+            )
+        await db.commit()
+        completed = True
+        return {
+            "answer": answer.text,
+            "answered": answer.status == "answered",
+            "sources": [
+                {
+                    "number": number,
+                    "name": chunks[number - 1].metadata.get(
+                        "original_name", "Published document"
+                    ),
+                    "page": chunks[number - 1].metadata.get("page_number"),
+                }
+                for number in answer.sources
+            ],
+        }
+    except AppException:
+        raise
+    except Exception:
+        # Provider and database errors may include visitor text in their diagnostics.
+        raise AppException(
+            "The answer could not be completed. Please try again.", 503
+        ) from None
+    finally:
+        if reservation is not None:
+            await finish_message(
+                reservation,
+                completed=completed,
+                email=target.alert_email,
+                limit=limits.messages_per_day,
+                time_zone=owner.time_zone,
+            )
+
+
+@owner_router.get("/questions")
+async def list_questions(
+    db: Database, owner: Owner, offset: Annotated[int, Query(ge=0)] = 0
+):
+    bot = await owner_bot(db, owner)
+    rows = (
+        await db.scalars(
+            select(VisitorQuestion)
+            .where(
+                VisitorQuestion.bot_id == bot.id,
+                VisitorQuestion.created_at >= inbox_cutoff(),
+            )
+            .order_by(VisitorQuestion.created_at.desc(), VisitorQuestion.id.desc())
+            .offset(offset)
+            .limit(21)
+        )
+    ).all()
+    return {
+        "questions": [
+            {
+                "id": row.id,
+                "question": row.question,
+                "answered": row.answered,
+                "created_at": row.created_at,
+            }
+            for row in rows[:20]
+        ],
+        "next_offset": offset + 20 if len(rows) == 21 else None,
+    }
+
+
+@owner_router.delete("/questions/{question_id}", status_code=204)
+async def remove_question(question_id: uuid.UUID, db: Database, owner: Owner):
+    bot = await owner_bot(db, owner)
+    await db.execute(
+        delete(VisitorQuestion).where(
+            VisitorQuestion.bot_id == bot.id, VisitorQuestion.id == question_id
+        )
+    )
+    await db.commit()
+
+
+@admin_router.get("")
+async def get_public_bot_control(db: Database, _admin: Admin) -> AdminState:
+    return AdminState(paused=await public_bots_paused(db))
+
+
+@admin_router.put("")
+async def set_public_bot_control(
+    data: AdminState, db: Database, admin: Admin
+) -> AdminState:
+    control = await db.get(PublicBotControl, 1, with_for_update=True)
+    if control is None:
+        raise AppException("Public chatbot settings are unavailable.", 503)
+    if control.paused != data.paused:
+        control.paused = data.paused
+        db.add(PublicBotAudit(actor_id=admin.id, paused=data.paused))
+    await db.commit()
+    return data

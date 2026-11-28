@@ -1,7 +1,7 @@
 from functools import lru_cache
 
 from clerk_backend_api import AuthenticateRequestOptions, Clerk
-from clerk_backend_api.models import ClerkError
+from clerk_backend_api.models import ClerkBaseError
 from fastapi import Request
 from httpx import HTTPError
 from sqlalchemy import select
@@ -17,6 +17,48 @@ from app.models.user import User
 @lru_cache(maxsize=1)
 def clerk_client() -> Clerk:
     return Clerk(bearer_auth=settings.CLERK_SECRET_KEY.get_secret_value())
+
+
+async def verified_clerk_profile(subject: str):
+    try:
+        profile = await clerk_client().users.get_async(user_id=subject, timeout_ms=5000)
+    except ClerkBaseError as exc:
+        if exc.status_code == 404:
+            raise AuthenticationError("Clerk account is unavailable") from None
+        raise AppException(
+            "Could not verify the Clerk account. Please try again.",
+            503,
+            "CLERK_UNAVAILABLE",
+        ) from None
+    except HTTPError:
+        raise AppException(
+            "Could not verify the Clerk account. Please try again.",
+            503,
+            "CLERK_UNAVAILABLE",
+        ) from None
+
+    if (
+        profile.id != subject
+        or profile.banned
+        or profile.locked
+        or profile.deprovisioned
+    ):
+        raise AuthenticationError("Clerk account is unavailable")
+    primary_email = next(
+        (
+            email
+            for email in profile.email_addresses
+            if email.id == profile.primary_email_address_id
+        ),
+        None,
+    )
+    if (
+        not primary_email
+        or not primary_email.verification
+        or primary_email.verification.status != "verified"
+    ):
+        raise AuthenticationError("Verify your primary email address before signing in")
+    return profile, primary_email.email_address.lower()
 
 
 async def get_clerk_user(request: Request, db: AsyncSession) -> User:
@@ -48,45 +90,13 @@ async def get_clerk_user(request: Request, db: AsyncSession) -> User:
     lookup = select(User).where(User.clerk_user_id == subject)
     user = await db.scalar(lookup)
     if user is None:
-        try:
-            profile = await client.users.get_async(user_id=subject, timeout_ms=5000)
-        except (ClerkError, HTTPError):
-            raise AppException(
-                "Could not verify the Clerk account. Please try again.",
-                status_code=503,
-                error_code="CLERK_UNAVAILABLE",
-            ) from None
-
-        primary_email = next(
-            (
-                email
-                for email in profile.email_addresses
-                if email.id == profile.primary_email_address_id
-            ),
-            None,
-        )
-        if (
-            profile.id != subject
-            or profile.banned
-            or profile.locked
-            or profile.deprovisioned
-        ):
-            raise AuthenticationError("Clerk account is unavailable")
-        if (
-            not primary_email
-            or not primary_email.verification
-            or primary_email.verification.status != "verified"
-        ):
-            raise AuthenticationError(
-                "Verify your primary email address before signing in"
-            )
-
+        profile, email = await verified_clerk_profile(subject)
         full_name = " ".join(filter(None, (profile.first_name, profile.last_name)))
         user = await db.scalar(
             insert(User)
             .values(
                 clerk_user_id=subject,
-                email=primary_email.email_address.lower(),
+                email=email,
                 full_name=(full_name.strip() or "Folio owner")[:255],
             )
             .on_conflict_do_nothing()

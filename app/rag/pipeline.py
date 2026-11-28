@@ -12,6 +12,22 @@ from app.rag.hybrid_retriever import (
 from app.rag.prompt_builder import build_prompt
 
 
+async def rank_chunks(
+    db: AsyncSession,
+    query: str,
+    scope: PrivateDocumentScope | PublishedBotScope,
+) -> list[RetrievedChunk]:
+    candidates = await hybrid_retrieve(
+        db=db, embedder=get_embedder(), query=query, scope=scope, top_k=20
+    )
+    if not candidates:
+        return []
+    reranked = await get_reranker().rerank(
+        query=query, documents=[chunk.content for chunk in candidates], top_n=5
+    )
+    return [candidates[result.index] for result in reranked]
+
+
 async def run_rag_pipeline(
     db: AsyncSession,
     query: str,
@@ -29,31 +45,13 @@ async def run_rag_pipeline(
     4. Streaming LLM generation
     """
 
-    # ── Stage 1: Hybrid retrieval ──────────────────────────
-    candidates = await hybrid_retrieve(
-        db=db,
-        embedder=get_embedder(),
-        query=query,
-        scope=scope,
-        top_k=20,
-    )
-
-    if not candidates:
+    top_chunks = await rank_chunks(db, query, scope)
+    if not top_chunks:
 
         async def _empty():
             yield "I couldn't find any relevant information in your documents."
 
         return _empty()
-
-    # ── Stage 2: Reranking ─────────────────────────────────
-    reranked = await get_reranker().rerank(
-        query=query,
-        documents=[c.content for c in candidates],
-        top_n=5,
-    )
-
-    # map reranked results back to full chunk objects
-    top_chunks: list[RetrievedChunk] = [candidates[r.index] for r in reranked]
 
     if citations is not None:
         citations.extend(

@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
 from app.api.deps import get_current_active_user
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.plans import account_plan
 from app.core.sse import encode_event
@@ -24,7 +23,7 @@ from app.schemas.chat import (
 from app.services.ai_usage import ai_usage_context
 from app.services.chat_service import chat_service
 from app.services.usage_quota import reserve_daily_usage
-from app.workers.usage_tasks import send_usage_alert
+from app.workers.usage_tasks import finish_message
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -49,27 +48,13 @@ async def chat(
     completed = False
 
     async def settle() -> None:
-        count = await asyncio.shield(reservation.settle(refund=not completed))
-        if (
-            settings.SMTP_HOST
-            and settings.SMTP_FROM
-            and count
-            in {
-                limits.messages_per_day * 4 // 5,
-                limits.messages_per_day,
-            }
-        ):
-            try:
-                await asyncio.to_thread(
-                    send_usage_alert.delay,
-                    current_user.email,
-                    count,
-                    limits.messages_per_day,
-                    reservation.reset_at,
-                    current_user.time_zone,
-                )
-            except Exception:
-                logging.getLogger(__name__).warning("Could not queue a quota email")
+        await finish_message(
+            reservation,
+            completed=completed,
+            email=current_user.email,
+            limit=limits.messages_per_day,
+            time_zone=current_user.time_zone,
+        )
 
     async def event_stream():
         nonlocal completed

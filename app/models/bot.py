@@ -32,6 +32,10 @@ class Bot(UUIDMixin, TimestampMixin, Base):
     )
     hosted_slug: Mapped[str | None] = mapped_column(String(128))
     greeting: Mapped[str | None] = mapped_column(Text)
+    display_name: Mapped[str | None] = mapped_column(String(100))
+    publication_revision: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), server_default=text("gen_random_uuid()")
+    )
     colors: Mapped[dict[str, str]] = mapped_column(JSONB, server_default=text("'{}'"))
     fallback_message: Mapped[str | None] = mapped_column(Text)
     allowed_domain: Mapped[str | None] = mapped_column(String(253))

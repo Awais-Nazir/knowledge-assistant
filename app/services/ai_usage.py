@@ -21,6 +21,7 @@ from app.services.usage_quota import daily_usage
 _NANOS_PER_DOLLAR = 1_000_000_000
 _PRICES = {  # Standard uncached input and billed output, in nanodollars per token.
     "gpt-6-luna": (100, 500),
+    "gpt-6-sol": (2_000, 10_000),
     "gpt-4o-mini": (150, 600),
     "text-embedding-3-small": (20, 0),
 }

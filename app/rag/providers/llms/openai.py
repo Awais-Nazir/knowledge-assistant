@@ -22,14 +22,14 @@ class OpenAILLM(BaseLLM):
         system: str,
         temperature: float = 0.7,
     ) -> AsyncGenerator[str, None]:
-        is_luna = self.model == "gpt-6-luna" or self.model.startswith("gpt-6-luna-")
+        supports_no_reasoning = self.model.startswith(("gpt-6-luna", "gpt-6-sol"))
         async with meter_openai(
             self.model, "chat", (system, prompt), max_output=MAX_ANSWER_TOKENS
         ) as usage:
             stream = await self.client.chat.completions.create(
                 model=self.model,
                 temperature=temperature,
-                reasoning_effort="none" if is_luna else NOT_GIVEN,
+                reasoning_effort="none" if supports_no_reasoning else NOT_GIVEN,
                 max_completion_tokens=MAX_ANSWER_TOKENS,
                 stream=True,
                 stream_options={"include_usage": True},

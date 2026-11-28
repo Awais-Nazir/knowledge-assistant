@@ -1,0 +1,321 @@
+import os
+from datetime import UTC, datetime, timedelta
+from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi import Depends, Request
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.api.deps import get_current_user
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.exceptions import AuthenticationError
+from app.main import app
+from app.models import (
+    Bot,
+    Document,
+    DocumentStatus,
+    PublicBotAudit,
+    User,
+    VisitorQuestion,
+)
+from app.models.hosted import PublicBotControl
+from app.rag.hybrid_retriever import RetrievedChunk
+from app.services.usage_quota import reserve_daily_usage
+
+TEST_DB = os.environ.get("FOLIO_TEST_DATABASE_URL")
+TEST_REDIS = os.environ.get("FOLIO_TEST_REDIS_URL")
+
+
+@skipUnless(TEST_DB and TEST_REDIS, "Requires isolated PostgreSQL and Redis")
+class HostedChatTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.enterContext(
+            patch.multiple(
+                settings, AUTH_PROVIDER="clerk", REDIS_URL=TEST_REDIS, SMTP_HOST=""
+            )
+        )
+        engine = create_async_engine(TEST_DB)
+        self.addAsyncCleanup(engine.dispose)
+        self.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        self.owner, self.other, self.admin = (uuid4() for _ in range(3))
+        async with self.sessions.begin() as db:
+            for user_id in (self.owner, self.other, self.admin):
+                db.add(
+                    User(
+                        id=user_id,
+                        clerk_user_id=f"user_{user_id}",
+                        email=f"{user_id}@example.com",
+                        full_name="Test",
+                        role="admin" if user_id == self.admin else "user",
+                    )
+                )
+            await db.flush()
+            public = self.document(self.owner)
+            private = self.document(self.owner)
+            other = self.document(self.other)
+            unready = self.document(self.owner, status=DocumentStatus.PENDING)
+            bot = Bot(user_id=self.owner)
+            db.add_all([bot, Bot(user_id=self.other), public, private, other, unready])
+            await db.flush()
+            self.bot, self.public, self.private, self.unready, self.foreign = (
+                bot.id,
+                public.id,
+                private.id,
+                unready.id,
+                other.id,
+            )
+        self.addAsyncCleanup(self.remove_fixtures)
+
+        async def test_session():
+            async with self.sessions.begin() as db:
+                yield db
+
+        async def test_user(request: Request, db: AsyncSession = Depends(get_db)):
+            user_id = {"other": self.other, "admin": self.admin}.get(
+                request.headers.get("test-role"), self.owner
+            )
+            return await db.get(User, user_id)
+
+        for original, replacement in (
+            (get_db, test_session),
+            (get_current_user, test_user),
+        ):
+            app.dependency_overrides[original] = replacement
+            self.addCleanup(app.dependency_overrides.pop, original)
+        self.http = await self.enterAsyncContext(
+            AsyncClient(
+                transport=ASGITransport(app=app, client=(f"test-{uuid4()}", 12345)),
+                base_url="http://folio.test",
+            )
+        )
+        self.enterContext(
+            patch(
+                "app.services.hosted_chat.verified_clerk_profile",
+                return_value=(None, "verified@example.com"),
+            )
+        )
+
+        async def rank(_db, _question, scope):
+            self.assertEqual((scope.user_id, scope.bot_id), (self.owner, self.bot))
+            return [
+                RetrievedChunk(
+                    uuid4(),
+                    self.public,
+                    "The clinic opens at 9 AM.",
+                    {"original_name": "Public FAQ", "page_number": 1},
+                    1.0,
+                )
+            ]
+
+        async def generate(**kwargs):
+            yield '{"status":"answered","answer":"It opens at 9 AM. [Source 1]"}'
+
+        self.rank = self.enterContext(
+            patch("app.api.routers.hosted.rank_chunks", side_effect=rank)
+        )
+        self.model = self.enterContext(patch("app.rag.hosted_answer.get_llm"))
+        self.model.return_value.generate.side_effect = generate
+
+    @staticmethod
+    def document(owner, status=DocumentStatus.READY):
+        return Document(
+            user_id=owner,
+            filename="test.pdf",
+            original_name="FAQ.pdf",
+            mime_type="application/pdf",
+            file_size=1,
+            storage_path="test",
+            status=status,
+        )
+
+    async def remove_fixtures(self):
+        async with self.sessions.begin() as db:
+            control = await db.get(PublicBotControl, 1)
+            control.paused = False
+            await db.execute(
+                delete(PublicBotAudit).where(PublicBotAudit.actor_id == self.admin)
+            )
+            await db.execute(
+                delete(User).where(User.id.in_((self.owner, self.other, self.admin)))
+            )
+
+    async def settings(self, sources: list, *, confirmed: bool = True):
+        bot = (await self.http.get("/api/v1/bot")).json()
+        return await self.http.put(
+            "/api/v1/bot",
+            json={
+                "display_name": "Test clinic",
+                "greeting": "Welcome!",
+                "fallback_message": "Call reception.",
+                "revision": bot["revision"],
+                "source_ids": [str(source) for source in sources],
+                "confirm_public": confirmed,
+            },
+        )
+
+    async def publish(self) -> str:
+        saved = await self.settings([self.public])
+        self.assertEqual(saved.status_code, 200, saved.text)
+        published = await self.http.put(
+            "/api/v1/bot/hosted-link", json={"enabled": True}
+        )
+        self.assertEqual(published.status_code, 200, published.text)
+        return published.json()["hosted_slug"]
+
+    async def visitor(self, slug: str) -> str:
+        opened = await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
+        self.assertEqual(opened.status_code, 200, opened.text)
+        self.assertEqual(opened.headers["cache-control"], "no-store")
+        return opened.json()["session"]
+
+    async def ask(self, slug, session, question):
+        return await self.http.post(
+            "/api/v1/hosted/chat",
+            json={
+                "slug": slug,
+                "session": session,
+                "message": question,
+            },
+        )
+
+    async def test_verified_publishing_requires_confirmation_and_owned_ready_files(
+        self,
+    ):
+        self.assertEqual(
+            (await self.settings([self.public], confirmed=False)).status_code, 422
+        )
+        self.assertEqual((await self.settings([self.foreign])).status_code, 422)
+        self.assertEqual((await self.settings([self.unready])).status_code, 422)
+        self.assertEqual((await self.settings([self.public])).status_code, 200)
+        with patch("app.services.hosted_chat.verified_clerk_profile") as profile:
+            profile.side_effect = AuthenticationError("Email is unverified")
+            blocked = await self.http.put(
+                "/api/v1/bot/hosted-link", json={"enabled": True}
+            )
+            self.assertEqual(blocked.status_code, 401)
+
+    async def test_visitor_and_preview_share_owner_allowance_and_mask_the_inbox(self):
+        slug = await self.publish()
+        session = await self.visitor(slug)
+        preview = await self.http.post("/api/v1/bot/preview")
+        preview_session = preview.json()["session"]
+        self.assertEqual(
+            (await self.ask(slug, preview_session, "Hours?")).status_code, 409
+        )
+        self.assertEqual(
+            (await self.ask(slug, session, "When do you open?")).json()["sources"][0][
+                "name"
+            ],
+            "Public FAQ",
+        )
+        self.assertEqual(
+            (await self.ask(slug, session, "My email is visitor@example.com")).json()[
+                "answer"
+            ],
+            "Call reception.",
+        )
+        self.assertEqual(self.rank.await_count, 1)
+        result = await self.http.post(
+            "/api/v1/bot/preview/chat",
+            json={"session": preview_session, "message": "When do you open?"},
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 3
+        )
+
+        async with self.sessions.begin() as db:
+            db.add(
+                VisitorQuestion(
+                    bot_id=self.bot,
+                    question="Expired example",
+                    answered=False,
+                    created_at=datetime.now(UTC) - timedelta(days=8),
+                )
+            )
+        inbox = (await self.http.get("/api/v1/bot/questions")).json()["questions"]
+        self.assertEqual(len(inbox), 2)
+        self.assertNotIn("visitor@example.com", str(inbox))
+        stranger = {"test-role": "other"}
+        self.assertEqual(
+            (await self.http.get("/api/v1/bot/questions", headers=stranger)).json()[
+                "questions"
+            ],
+            [],
+        )
+        item = inbox[0]["id"]
+        await self.http.delete(f"/api/v1/bot/questions/{item}", headers=stranger)
+        self.assertEqual(
+            len((await self.http.get("/api/v1/bot/questions")).json()["questions"]), 2
+        )
+        await self.http.delete(f"/api/v1/bot/questions/{item}")
+        self.assertEqual(
+            len((await self.http.get("/api/v1/bot/questions")).json()["questions"]), 1
+        )
+
+    async def test_source_changes_pause_and_new_links_revoke_visitor_context(self):
+        slug = await self.publish()
+        session = await self.visitor(slug)
+        self.assertEqual((await self.ask(slug, session, "Hours?")).status_code, 200)
+        self.assertEqual((await self.settings([self.private])).status_code, 200)
+        self.assertEqual(
+            (await self.ask(slug, session, "Repeat that")).status_code, 409
+        )
+        paused = await self.http.put("/api/v1/admin/public-bots", json={"paused": True})
+        self.assertEqual(paused.status_code, 403)
+        admin = {"test-role": "admin"}
+        paused = await self.http.put(
+            "/api/v1/admin/public-bots", json={"paused": True}, headers=admin
+        )
+        self.assertTrue(paused.json()["paused"])
+        self.assertEqual(
+            (
+                await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
+            ).status_code,
+            404,
+        )
+        await self.http.put(
+            "/api/v1/admin/public-bots", json={"paused": False}, headers=admin
+        )
+        await self.http.put("/api/v1/bot/hosted-link", json={"enabled": False})
+        restored = await self.http.put(
+            "/api/v1/bot/hosted-link", json={"enabled": True}
+        )
+        self.assertNotEqual(restored.json()["hosted_slug"], slug)
+        self.assertEqual(
+            (
+                await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
+            ).status_code,
+            404,
+        )
+        async with self.sessions() as db:
+            audit = (
+                await db.scalars(
+                    select(PublicBotAudit.paused).where(
+                        PublicBotAudit.actor_id == self.admin
+                    )
+                )
+            ).all()
+            self.assertCountEqual(audit, [True, False])
+
+    async def test_daily_limits_and_provider_failures_do_not_create_inbox_rows(self):
+        slug = await self.publish()
+        session = await self.visitor(slug)
+        self.rank.side_effect = RuntimeError("Synthetic retrieval failure")
+        result = await self.ask(slug, session, "When do you open?")
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 0
+        )
+        for _ in range(50):
+            reservation = await reserve_daily_usage(self.owner, "UTC", "messages", 50)
+            await reservation.settle()
+        result = await self.ask(slug, session, "When do you open?")
+        self.assertEqual(result.json()["error_code"], "DAILY_MESSAGE_LIMIT")
+        self.assertEqual(
+            (await self.http.get("/api/v1/bot/questions")).json()["questions"], []
+        )
