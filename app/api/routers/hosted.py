@@ -12,6 +12,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, require_admin
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.error_reporting import report_error
 from app.core.exceptions import AppException
@@ -22,7 +23,11 @@ from app.models.bot import Bot, BotSource
 from app.models.document import Document, DocumentStatus
 from app.models.hosted import PublicBotAudit, PublicBotControl, VisitorQuestion
 from app.models.user import User
-from app.rag.hosted_answer import CONTACT_DETAILS, PRIVATE_QUESTION, answer_hosted
+from app.rag.hosted_answer import (
+    PRIVATE_QUESTION,
+    answer_hosted,
+    contains_contact_details,
+)
 from app.rag.hybrid_retriever import PublishedBotScope
 from app.rag.pipeline import rank_chunks
 from app.services.ai_usage import ai_usage_context
@@ -275,6 +280,13 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
     completed = False
     try:
         async with session_history(key) as history:
+            if not target.preview:
+                await rate_limit(
+                    "folio:hosted:bot-hour",
+                    str(target.bot.id),
+                    settings.HOSTED_BOT_HOURLY_LIMIT,
+                    3600,
+                )
             reservation = await reserve_daily_usage(
                 owner.id, owner.time_zone, "messages", limits.messages_per_day
             )
@@ -283,7 +295,7 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                 async with asyncio.timeout(70):
                     question = data.message
                     chunks = []
-                    if not CONTACT_DETAILS.search(question):
+                    if not contains_contact_details(question):
                         previous = next(
                             (
                                 message["content"]
@@ -325,7 +337,8 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                         {"role": "assistant", "content": answer.text},
                     ]
                 )
-        if not target.preview:
+        # Without a model check, an unsupported question may contain sensitive text.
+        if not target.preview and (chunks or answer.status == "sensitive"):
             db.add(
                 VisitorQuestion(
                     bot_id=target.bot.id,

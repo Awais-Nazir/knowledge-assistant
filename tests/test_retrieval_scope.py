@@ -4,9 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
-from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.config import settings
 from app.models import Bot, BotSource, Document, DocumentChunk, DocumentStatus, User
 from app.rag.hybrid_retriever import (
     PrivateDocumentScope,
@@ -14,12 +15,39 @@ from app.rag.hybrid_retriever import (
     RetrievedChunk,
     hybrid_retrieve,
 )
-from app.rag.pipeline import run_rag_pipeline
+from app.rag.pipeline import rank_chunks, run_rag_pipeline
 
 TEST_DATABASE_URL = os.environ.get("FOLIO_TEST_DATABASE_URL")
 
 
 class RetrievalScopeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_relevance_gate_requires_weak_dense_and_no_keyword_evidence(self):
+        owner = uuid4()
+        scope = PublishedBotScope(owner, uuid4())
+        chunk = RetrievedChunk(
+            uuid4(), uuid4(), "Café hours", {}, 0.1, dense_similarity=0.1
+        )
+        rerank = AsyncMock(return_value=[SimpleNamespace(index=0)])
+        with (
+            patch.object(settings, "HOSTED_MIN_DENSE_SIMILARITY", 0.2),
+            patch("app.rag.pipeline.get_embedder"),
+            patch(
+                "app.rag.pipeline.get_reranker",
+                return_value=SimpleNamespace(rerank=rerank),
+            ),
+            patch(
+                "app.rag.pipeline.hybrid_retrieve", new=AsyncMock(return_value=[chunk])
+            ),
+        ):
+            self.assertEqual(await rank_chunks(None, "Weather?", scope), [])
+            rerank.assert_not_awaited()
+            self.assertEqual(
+                await rank_chunks(None, "Weather?", PrivateDocumentScope(owner)),
+                [chunk],
+            )
+            chunk.keyword_match = True
+            self.assertEqual(await rank_chunks(None, "Café hours?", scope), [chunk])
+
     async def test_empty_selection_never_loads_the_workspace_or_calls_ai(self):
         db = SimpleNamespace(scalar=AsyncMock(return_value=False), execute=AsyncMock())
         embedder = SimpleNamespace(embed_query=AsyncMock())
@@ -80,6 +108,39 @@ class RetrievalScopeTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(TEST_DATABASE_URL, "Requires a migrated PostgreSQL test database")
 class RetrievalScopeDatabaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_clinic_eval_seeds_multiple_pages_with_source_metadata(self):
+        from tests.clinic_eval import seed
+
+        engine = create_async_engine(TEST_DATABASE_URL)
+        self.addAsyncCleanup(engine.dispose)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        vector = [1.0] + [0.0] * 1535
+        embedder = SimpleNamespace(
+            embed=AsyncMock(side_effect=lambda chunks: [vector] * len(chunks))
+        )
+        with (
+            patch("tests.clinic_eval.AsyncSessionLocal", sessions),
+            patch("tests.clinic_eval.get_embedder", return_value=embedder),
+        ):
+            owner, _, cases = await seed()
+        try:
+            async with sessions() as db:
+                chunks = list(
+                    await db.scalars(
+                        select(DocumentChunk).where(DocumentChunk.user_id == owner)
+                    )
+                )
+            self.assertGreaterEqual(len(chunks), 10)
+            self.assertEqual(
+                {chunk.metadata_["page_number"] for chunk in chunks}, {1, 2}
+            )
+            self.assertEqual(
+                {case["locale"] for case in cases}, {"English", "Urdu", "Roman Urdu"}
+            )
+        finally:
+            async with sessions.begin() as db:
+                await db.execute(delete(User).where(User.id == owner))
+
     async def test_both_searches_respect_workspace_readiness_and_bot_publication(self):
         engine = create_async_engine(TEST_DATABASE_URL)
         self.addAsyncCleanup(engine.dispose)
@@ -182,9 +243,36 @@ class RetrievalScopeDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 .where(DocumentChunk.document_id == published.id)
                 .values(embedding=None)
             )
+            db.add_all(
+                DocumentChunk(
+                    document_id=published.id,
+                    user_id=first.id,
+                    chunk_index=index,
+                    content=content,
+                )
+                for index, content in enumerate(
+                    ("Saturday appointments", "How do I", "Flu shots"), start=1
+                )
+            )
+            await db.flush()
+            scope = PublishedBotScope(first.id, first_bot.id)
             self.assertEqual(
-                await document_ids(PublishedBotScope(first.id, first_bot.id)),
-                {published.id},
+                {
+                    (chunk.document_id, chunk.content)
+                    for chunk in await hybrid_retrieve(
+                        db,
+                        embedder,
+                        "How do I check the opening hours on 'Saturday'?",
+                        scope=scope,
+                    )
+                },
+                {
+                    (published.id, "Opening hours"),
+                    (published.id, "Saturday appointments"),
+                },
+            )
+            self.assertEqual(
+                await hybrid_retrieve(db, embedder, "How do I?", scope=scope), []
             )
 
             source = await db.get(BotSource, (first_bot.id, published.id))

@@ -50,6 +50,10 @@ class BaseReranker(ABC):
         ...
 
 
+class StructuredOutputRefused(Exception):
+    """The provider declined to generate a structured answer."""
+
+
 class BaseLLM(ABC):
     @abstractmethod
     async def generate(
@@ -57,6 +61,8 @@ class BaseLLM(ABC):
         prompt: str,
         system: str,
         temperature: float = 0.7,
+        *,
+        response_schema: dict | None = None,
     ) -> AsyncGenerator[str, None]:
         """
         Stream tokens from the LLM.

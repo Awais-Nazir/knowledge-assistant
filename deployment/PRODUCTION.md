@@ -41,6 +41,15 @@ enable sign-in by email verification code and turn off password sign-in. Keep Go
 enabled under **Social connections**. Open Folio in a private browser window and check
 both options after saving.
 
+To receive deletions made in Clerk, subscribe the production instance to
+`user.deleted` at `https://api-ai-rag.awaisnazir.tech/api/v1/webhooks/clerk`.
+Put the endpoint's signing secret in the backend environment as
+`CLERK_WEBHOOK_SIGNING_SECRET`. Verify the endpoint on a development instance
+with a disposable account. Confirm the Celery worker and beat are running so
+queued deletions are retried. After a restore, reconcile accounts deleted since
+the backup before re-enabling public chat.
+[Clerk webhook setup](https://clerk.com/docs/guides/development/webhooks/overview)
+
 In the production application settings, set the display name to **Folio** and upload
 the Folio logo under **Branding**. This updates the application name and logo in
 Clerk's email branding.
@@ -256,6 +265,14 @@ after downtime, and keeps up to seven verified nightly archives for up to
 seven days. Expired job archives are deleted once a new upload passes its
 integrity check. Schedule deployments outside the backup window.
 
+To alert on a missed backup, create a daily heartbeat monitor with a grace period
+that covers the backup job's 30-minute timeout. Set `FOLIO_BACKUP_HEARTBEAT_URL`
+to the monitor's private HTTPS ping URL in `$HOME/.config/folio/backup.env`.
+Keep that file mode 600. The job pings only after the Drive copy and retention
+checks pass. Retention dry runs leave the monitor untouched. Keep the age
+private key outside the VM and verify a downloaded Drive archive on a separate
+machine.
+
 ```bash
 sudo install -m 644 deployment/folio-backup.service deployment/folio-backup.timer /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -265,6 +282,28 @@ sudo journalctl -u folio-backup.service -n 50 --no-pager
 ```
 
 ## 4. Cut over and run the smoke tests
+
+Before a release that changes retrieval, prompts, providers, or answer parsing,
+run the clinic eval against the release model with an isolated
+`folio_hosted_*` database. The eval sends its synthetic fixtures to the configured
+provider and incurs API usage. Use a dedicated test project and run
+`uv run python -m tests.clinic_eval gpt-6-luna`. Check all three languages and
+the unsupported cases before enabling `HOSTED_MIN_DENSE_SIMILARITY`. The gate
+defaults to disabled. Choose its value with a representative set of approved
+documents for the production embedding model.
+
+The backend image runs the API and worker as UID and GID 10001. When first
+upgrading from a root-run image, take and verify the pre-cutover backup and stop
+both writers. Give the existing uploads volume to the new runtime user before
+recreating the containers. Use the exact image tag you built for the release.
+
+```bash
+release_image=folio-backend:REPLACE_WITH_RELEASE_SHORT_SHA
+docker run --rm --network none --user 0:0 --volumes-from ka_app \
+  --entrypoint chown "$release_image" -hR 10001:10001 /app/uploads
+docker run --rm --network none --volumes-from ka_app \
+  --entrypoint test "$release_image" -w /app/uploads
+```
 
 1. With the old app and worker stopped, rotate the **existing** Postgres role
    using `docker exec -it ka_postgres psql -X -U postgres -d knowledge_assistant`.

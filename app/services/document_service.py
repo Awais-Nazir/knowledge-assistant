@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     AppException,
+    AuthenticationError,
     FileTooLargeError,
     NotFoundError,
     UnsupportedFileTypeError,
@@ -112,9 +113,11 @@ class DocumentService:
         try:
             storage = get_storage()
             # Serialize the page check and document creation for this account.
-            await db.execute(
-                select(User.id).where(User.id == user.id).with_for_update()
+            active = await db.scalar(
+                select(User.is_active).where(User.id == user.id).with_for_update()
             )
+            if not active:
+                raise AuthenticationError("Account is unavailable")
             current_pages = await self.stored_pdf_pages(db, user)
             if current_pages + page_count > limits.stored_pdf_pages:
                 raise ValidationError(

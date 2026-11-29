@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     AUTH_PROVIDER: Literal["legacy", "clerk"] = "legacy"
     CLERK_ISSUER_URL: str = ""
     CLERK_SECRET_KEY: SecretStr = SecretStr("")
+    CLERK_WEBHOOK_SIGNING_SECRET: SecretStr = SecretStr("")
     CLERK_AUTHORIZED_PARTIES: str = "http://localhost:3000"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -61,6 +62,8 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = "openai"
     LLM_MODEL: str = "gpt-6-luna"
     RERANKER_PROVIDER: str = "flashrank"
+    HOSTED_MIN_DENSE_SIMILARITY: float | None = Field(default=None, ge=0, le=1)
+    HOSTED_BOT_HOURLY_LIMIT: int = Field(default=25, ge=1)
     AI_MONTHLY_BUDGET_USD: Decimal = Field(default=Decimal("95"), gt=0)
     AI_DAILY_ACCOUNT_TOKENS: int = Field(default=300_000, gt=0)
 

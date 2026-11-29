@@ -17,6 +17,13 @@ fi
 for program in age docker flock rclone; do
     command -v "$program" >/dev/null || { echo "Missing command: $program" >&2; exit 1; }
 done
+heartbeat=${FOLIO_BACKUP_HEARTBEAT_URL:-}
+if [[ -n $heartbeat ]]; then
+    if [[ $heartbeat != https://* ]] || ! command -v curl >/dev/null; then
+        echo "Backup heartbeat requires curl and an HTTPS URL." >&2
+        exit 2
+    fi
+fi
 
 state_dir="${FOLIO_BACKUP_STATE_DIR:-$HOME/.local/state/folio-backup}"
 destination="folio-drive:Folio Nightly Backups"
@@ -84,3 +91,10 @@ while IFS= read -r file; do
         retained=$((retained + 1))
     fi
 done <<< "$remote_files"
+
+if [[ -n $heartbeat && $# -eq 0 ]]; then
+    if ! curl --proto '=https' --fail --silent --max-time 15 --output /dev/null -- "$heartbeat"; then
+        echo "The backup completed, but its monitoring heartbeat failed." >&2
+        exit 1
+    fi
+fi

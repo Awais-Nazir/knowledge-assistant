@@ -2,7 +2,7 @@ import hashlib
 import json
 import secrets
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -19,10 +19,11 @@ from app.models.hosted import PublicBotControl
 from app.models.user import User
 from app.rag.hosted_answer import DEFAULT_FALLBACK
 from app.services.clerk_auth import verified_clerk_profile
-from app.services.widget import chat_accent, widget_icon
+from app.services.widget import chat_accent, widget_icon, www_alias
 
 VISITOR_RETENTION = timedelta(days=7)
 SESSION_SECONDS = 30 * 60
+PUBLISHER_VERIFICATION_SECONDS = 10 * 60
 DEFAULT_GREETING = "Hi! What can I help you find?"
 DEFAULT_NAME = "Chat assistant"
 
@@ -57,7 +58,12 @@ async def ready_sources(db: AsyncSession, bot: Bot) -> list[uuid.UUID]:
     return list(sources)
 
 
-async def verify_publisher(owner: User) -> str:
+def publisher_verification_key(owner: User) -> str:
+    subject = f"{owner.id}:{owner.clerk_user_id}"
+    return f"folio:hosted:publisher:{hashlib.sha256(subject.encode()).hexdigest()}"
+
+
+async def verify_publisher(owner: User, *, allow_cached: bool = False) -> str:
     if (
         settings.AUTH_PROVIDER != "clerk"
         or not owner.clerk_user_id
@@ -66,8 +72,22 @@ async def verify_publisher(owner: User) -> str:
         raise AuthenticationError(
             "A verified Folio account is required to publish a chat."
         )
-    _, verified_email = await verified_clerk_profile(owner.clerk_user_id)
-    return verified_email
+    key = publisher_verification_key(owner)
+    async with Redis.from_url(settings.REDIS_URL, decode_responses=True) as redis:
+        if allow_cached:
+            with suppress(RedisError):
+                cached_email = await redis.get(key)
+                if cached_email:
+                    return cached_email
+        try:
+            _, verified_email = await verified_clerk_profile(owner.clerk_user_id)
+        except AuthenticationError:
+            with suppress(RedisError):
+                await redis.delete(key)
+            raise
+        with suppress(RedisError):
+            await redis.set(key, verified_email, ex=PUBLISHER_VERIFICATION_SECONDS)
+        return verified_email
 
 
 def public_profile(bot: Bot) -> dict[str, str]:
@@ -140,20 +160,30 @@ async def public_target(
     if record is None:
         raise unavailable()
     bot, owner = record
+    alternate = (
+        www_alias(bot.allowed_domain) if widget and bot.widget_allow_www else None
+    )
     if widget and (
         not bot.allowed_domain
-        or (widget_origin and widget_origin != bot.allowed_domain)
+        or (widget_origin and widget_origin not in (bot.allowed_domain, alternate))
     ):
         raise unavailable()
     sources = await ready_sources(db, bot)
     if not sources or not owner.clerk_user_id:
         raise unavailable()
     try:
-        email = await verify_publisher(owner) if verify else owner.email
+        email = (
+            await verify_publisher(owner, allow_cached=True) if verify else owner.email
+        )
     except AuthenticationError:
         raise unavailable() from None
     return HostedTarget(
-        bot, owner, tuple(sources), False, email, bot.allowed_domain if widget else None
+        bot,
+        owner,
+        tuple(sources),
+        False,
+        email,
+        (widget_origin or bot.allowed_domain) if widget else None,
     )
 
 

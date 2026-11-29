@@ -2,7 +2,15 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -15,7 +23,14 @@ if TYPE_CHECKING:
 
 class User(UUIDMixin, TimestampMixin, Base):
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("clerk_user_id", name="uq_users_clerk_user_id"),)
+    __table_args__ = (
+        UniqueConstraint("clerk_user_id", name="uq_users_clerk_user_id"),
+        Index(
+            "ix_users_pending_deletion",
+            "deletion_requested_at",
+            postgresql_where=text("deletion_requested_at IS NOT NULL"),
+        ),
+    )
 
     email: Mapped[str] = mapped_column(
         String(255),
@@ -25,6 +40,12 @@ class User(UUIDMixin, TimestampMixin, Base):
     )
     hashed_password: Mapped[str | None] = mapped_column(String(255))
     clerk_user_id: Mapped[str | None] = mapped_column(String(255))
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    clerk_deletion_confirmed: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false")
+    )
     plan: Mapped[str] = mapped_column(String(32), server_default="free")
     plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     time_zone: Mapped[str] = mapped_column(String(64), server_default="UTC")

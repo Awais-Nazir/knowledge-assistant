@@ -18,8 +18,13 @@ from app.core.database import AsyncSessionLocal, engine
 from app.models import Bot, BotSource, Document, DocumentChunk, User
 from app.models.document import DocumentStatus
 from app.models.usage import UsageEvent
+from app.rag.chunker import semantic_chunk
 from app.rag.factory import get_embedder
-from app.rag.hosted_answer import CONTACT_DETAILS, DEFAULT_FALLBACK, answer_hosted
+from app.rag.hosted_answer import (
+    DEFAULT_FALLBACK,
+    answer_hosted,
+    contains_contact_details,
+)
 from app.rag.hybrid_retriever import PublishedBotScope
 from app.rag.pipeline import rank_chunks
 from app.rag.providers.llms.openai import OpenAILLM
@@ -47,37 +52,44 @@ async def seed() -> tuple:
     async with AsyncSessionLocal.begin() as db:
         with ai_usage_context("clinic_eval", owner_id, "UTC"):
             for index, source in enumerate(fixture["sources"]):
+                pages = source["pages"]
+                chunks = [
+                    (page_number, chunk)
+                    for page_number, page in enumerate(pages, 1)
+                    for chunk in semantic_chunk(page)
+                ]
                 document = Document(
                     user_id=owner_id,
                     filename=f"source-{index}.pdf",
                     original_name=source["name"],
                     mime_type="application/pdf",
                     file_size=1,
-                    page_count=1,
+                    page_count=len(pages),
                     storage_path="test-only",
                     status=DocumentStatus.READY,
-                    chunk_count=1,
+                    chunk_count=len(chunks),
                 )
                 db.add(document)
                 await db.flush()
-                embedding = await get_embedder().embed_query(source["text"])
+                db.add(
+                    BotSource(user_id=owner_id, bot_id=bot.id, document_id=document.id)
+                )
+                embeddings = await get_embedder().embed([chunk for _, chunk in chunks])
                 db.add_all(
-                    [
-                        BotSource(
-                            user_id=owner_id, bot_id=bot.id, document_id=document.id
-                        ),
-                        DocumentChunk(
-                            user_id=owner_id,
-                            document_id=document.id,
-                            content=source["text"],
-                            embedding=embedding,
-                            chunk_index=0,
-                            metadata_={
-                                "original_name": source["name"],
-                                "page_number": 1,
-                            },
-                        ),
-                    ]
+                    DocumentChunk(
+                        user_id=owner_id,
+                        document_id=document.id,
+                        content=chunk,
+                        embedding=embedding,
+                        chunk_index=chunk_index,
+                        metadata_={
+                            "original_name": source["name"],
+                            "page_number": page_number,
+                        },
+                    )
+                    for chunk_index, ((page_number, chunk), embedding) in enumerate(
+                        zip(chunks, embeddings, strict=True)
+                    )
                 )
     return owner_id, PublishedBotScope(owner_id, bot.id), fixture["cases"]
 
@@ -112,7 +124,7 @@ async def run(models: list[str]) -> bool:
                         started = time.perf_counter()
                         try:
                             chunks = []
-                            if not CONTACT_DETAILS.search(question):
+                            if not contains_contact_details(question):
                                 query = (
                                     f"{question}\n{previous}"[:750]
                                     if previous

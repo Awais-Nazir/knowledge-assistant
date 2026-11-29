@@ -26,7 +26,12 @@ celery_app.conf.update(
             "task": "app.workers.hosted_tasks.expire_visitor_questions",
             "schedule": 900,
             "options": {"expires": 900},
-        }
+        },
+        "purge-deleted-accounts": {
+            "task": "app.workers.hosted_tasks.purge_deleted_accounts",
+            "schedule": 60,
+            "options": {"expires": 60},
+        },
     },
 )
 

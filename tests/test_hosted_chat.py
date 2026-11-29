@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from fastapi import Depends, Request
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -26,6 +27,7 @@ from app.models import (
 )
 from app.models.hosted import PublicBotControl
 from app.rag.hybrid_retriever import RetrievedChunk
+from app.services.hosted_chat import publisher_verification_key
 from app.services.usage_quota import reserve_daily_usage
 from app.services.widget import website_origin
 
@@ -132,7 +134,7 @@ class HostedChatTests(IsolatedAsyncioTestCase):
                 base_url="http://folio.test",
             )
         )
-        self.enterContext(
+        self.publisher_profile = self.enterContext(
             patch(
                 "app.services.hosted_chat.verified_clerk_profile",
                 return_value=(None, "verified@example.com"),
@@ -238,7 +240,12 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         base = f"/api/v1/hosted/widget/{widget['public_id']}"
         self.assertEqual(
             (await self.http.get(base + "/frame")).json(),
-            {"origin": approved, "accent": "#fff1ab", "icon": "headset"},
+            {
+                "origin": approved,
+                "alternate_origin": None,
+                "accent": "#fff1ab",
+                "icon": "headset",
+            },
         )
         blocked = await self.http.post(
             base + "/resolve",
@@ -319,6 +326,60 @@ class HostedChatTests(IsolatedAsyncioTestCase):
                     base + "/resolve",
                     json={"origin": approved},
                     headers={"origin": frontend},
+                )
+            ).status_code,
+            404,
+        )
+
+    async def test_widget_accepts_only_explicitly_enabled_www_alias(self):
+        await self.publish()
+        current = (await self.http.get("/api/v1/bot/widget")).json()
+        origin, alias = "https://clinic.example", "https://www.clinic.example"
+        headers = {"origin": settings.allowed_origins_list[0]}
+        config = {
+            "website": origin,
+            "accent": "blue",
+            "revision": current["revision"],
+            "enabled": True,
+            "allow_www_alias": True,
+        }
+        enabled = await self.http.put("/api/v1/bot/widget", json=config)
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+        url = f"/api/v1/hosted/widget/{current['public_id']}"
+        self.assertEqual(
+            (await self.http.get(f"{url}/frame")).json()["alternate_origin"], alias
+        )
+        for site in (origin, alias):
+            response = await self.http.post(
+                f"{url}/resolve", json={"origin": site}, headers=headers
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            (
+                await self.http.post(
+                    f"{url}/resolve",
+                    json={"origin": "https://booking.clinic.example"},
+                    headers=headers,
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            (
+                await self.http.post(
+                    f"{url}/check-in", json={"origin": alias}, headers=headers
+                )
+            ).status_code,
+            204,
+        )
+        config.update(revision=enabled.json()["revision"], allow_www_alias=False)
+        self.assertEqual(
+            (await self.http.put("/api/v1/bot/widget", json=config)).status_code, 200
+        )
+        self.assertEqual(
+            (
+                await self.http.post(
+                    f"{url}/resolve", json={"origin": alias}, headers=headers
                 )
             ).status_code,
             404,
@@ -422,6 +483,71 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             len((await self.http.get("/api/v1/bot/questions")).json()["questions"]), 1
         )
 
+    async def test_visitor_verification_reuses_a_bounded_positive_cache(self):
+        slug = await self.publish()
+        self.publisher_profile.assert_awaited_once()
+        self.publisher_profile.side_effect = AppException("Clerk unavailable", 503)
+
+        session = await self.visitor(slug)
+        self.assertEqual((await self.ask(slug, session, "Hours?")).status_code, 200)
+        self.publisher_profile.assert_awaited_once()
+
+        async with self.sessions() as db:
+            key = publisher_verification_key(await db.get(User, self.owner))
+        async with Redis.from_url(TEST_REDIS) as redis:
+            self.assertIn(await redis.ttl(key), range(1, 601))
+            await redis.delete(key)
+        denied = await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
+        self.assertEqual(denied.status_code, 503)
+        self.assertEqual(self.publisher_profile.await_count, 2)
+
+    async def test_publishing_refreshes_clerk_verification_even_with_warm_cache(self):
+        slug = await self.publish()
+        self.publisher_profile.side_effect = AuthenticationError("Email is unverified")
+        denied = await self.http.put("/api/v1/bot/hosted-link", json={"enabled": True})
+        self.assertEqual(denied.status_code, 401)
+        self.assertEqual(self.publisher_profile.await_count, 2)
+        resolution = await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
+        self.assertEqual(resolution.status_code, 404)
+
+    async def test_booking_dates_times_and_prices_remain_in_the_owner_inbox(self):
+        slug = await self.publish()
+        session = await self.visitor(slug)
+        public_questions = [
+            "Are you open on 12-12-2026?",
+            "Can I book on 2026-12-12 at 12:30:00?",
+            "Is the charge PKR 12,500.00?",
+            "Is a PKR 1000000000 budget enough?",
+        ]
+        for question in public_questions:
+            response = await self.ask(slug, session, question)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()["answered"])
+
+        async with self.sessions() as db:
+            stored = (
+                await db.scalars(
+                    select(VisitorQuestion.question).where(
+                        VisitorQuestion.bot_id == self.bot
+                    )
+                )
+            ).all()
+        self.assertCountEqual(stored, public_questions)
+
+    def test_contact_filter_recognizes_regional_phone_formats(self):
+        from app.rag.hosted_answer import contains_contact_details
+
+        for question in (
+            "Call +92 (300) 123-4567 please",
+            "واتس ایپ نمبر ۰۳۰۰۱۲۳۴۵۶۷ ہے",
+            "Text 0300-1234567.",
+            "My number is (202) 555-0147",
+            "Phone: 555-0147",
+            "Email visitor@example.com",
+        ):
+            with self.subTest(question=question):
+                self.assertTrue(contains_contact_details(question))
+
     async def test_source_changes_pause_and_new_links_revoke_visitor_context(self):
         slug = await self.publish()
         session = await self.visitor(slug)
@@ -485,6 +611,57 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             (await self.http.get("/api/v1/bot/questions")).json()["questions"], []
         )
 
+    async def test_hourly_bot_limit_is_shared_across_public_channels(self):
+        slug = await self.publish()
+        session = await self.visitor(slug)
+        widget = (await self.http.get("/api/v1/bot/widget")).json()
+        origin = "https://clinic.example"
+        enabled = await self.http.put(
+            "/api/v1/bot/widget",
+            json={
+                "website": origin,
+                "accent": "blue",
+                "enabled": True,
+                "revision": widget["revision"],
+            },
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+        headers = {"origin": settings.allowed_origins_list[0]}
+        widget_url = f"/api/v1/hosted/widget/{widget['public_id']}"
+        widget_session = await self.http.post(
+            f"{widget_url}/resolve", json={"origin": origin}, headers=headers
+        )
+        self.assertEqual(widget_session.status_code, 200, widget_session.text)
+        with patch.object(settings, "HOSTED_BOT_HOURLY_LIMIT", 1):
+            self.assertEqual((await self.ask(slug, session, "Hours?")).status_code, 200)
+            limited = await self.http.post(
+                f"{widget_url}/chat",
+                json={
+                    "origin": origin,
+                    "session": widget_session.json()["session"],
+                    "message": "Hours?",
+                },
+                headers=headers,
+            )
+        self.assertEqual(limited.status_code, 429, limited.text)
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 1
+        )
+
+    async def test_no_relevant_chunks_skip_provider_and_unreviewed_inbox_text(self):
+        slug = await self.publish()
+        session = await self.visitor(slug)
+        self.rank.side_effect = None
+        self.rank.return_value = []
+        response = await self.ask(slug, session, "What will the weather be tomorrow?")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["answered"])
+        self.assertEqual(response.json()["answer"], "Call reception.")
+        self.model.return_value.generate.assert_not_called()
+        self.assertEqual(
+            (await self.http.get("/api/v1/bot/questions")).json()["questions"], []
+        )
+
     async def test_hosted_appearance_survives_legacy_updates(self):
         slug = await self.publish()
         current = (await self.http.get("/api/v1/bot")).json()
@@ -525,6 +702,9 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(
             [event["type"] for event in stream_events(reply)],
             ["progress", "progress", "error"],
+        )
+        self.assertEqual(
+            stream_events(reply)[-1]["error_code"], "HOSTED_ANSWER_INVALID"
         )
         self.assertEqual(
             (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 0

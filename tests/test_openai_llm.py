@@ -31,16 +31,39 @@ class OpenAIStreamingTests(IsolatedAsyncioTestCase):
         self.assertEqual(options["temperature"], 0.3)
         self.assertEqual(output, ["Ready"])
 
-    async def stream_answer(self, model):
+    async def test_structured_answer_requests_a_strict_schema_and_preserves_usage(self):
+        schema = {"type": "object", "properties": {}, "additionalProperties": False}
+        create, output, usage = await self.stream_answer("gpt-6-luna", schema)
+        self.assertEqual(
+            create.await_args.kwargs["response_format"],
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "folio_answer",
+                    "strict": True,
+                    "schema": schema,
+                },
+            },
+        )
+        self.assertEqual(output, ["Ready"])
+        self.assertEqual((usage.input_tokens, usage.output_tokens), (25, 4))
+
+    async def stream_answer(self, model, schema=None):
         usage = TokenCount()
 
         async def chunks():
             yield SimpleNamespace(
-                choices=[SimpleNamespace(delta=SimpleNamespace(content=None))],
+                choices=[
+                    SimpleNamespace(delta=SimpleNamespace(content=None, refusal=None))
+                ],
                 usage=None,
             )
             yield SimpleNamespace(
-                choices=[SimpleNamespace(delta=SimpleNamespace(content="Ready"))],
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="Ready", refusal=None)
+                    )
+                ],
                 usage=None,
             )
             yield SimpleNamespace(
@@ -63,7 +86,10 @@ class OpenAIStreamingTests(IsolatedAsyncioTestCase):
             client.return_value.chat.completions.create = create
             llm = OpenAILLM(model=model)
             output = [
-                item async for item in llm.generate("Hello", "System", temperature=0.3)
+                item
+                async for item in llm.generate(
+                    "Hello", "System", temperature=0.3, response_schema=schema
+                )
             ]
 
         return create, output, usage

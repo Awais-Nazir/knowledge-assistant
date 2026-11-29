@@ -1,4 +1,5 @@
 import asyncio
+import os
 from functools import lru_cache
 
 from app.rag.interfaces import BaseReranker, RerankedChunk
@@ -8,13 +9,14 @@ from app.rag.interfaces import BaseReranker, RerankedChunk
 def _load_ranker():
     from flashrank import Ranker
 
-    return Ranker()
+    cache_dir = os.environ.get("FLASHRANK_CACHE_DIR")
+    return Ranker(cache_dir=cache_dir) if cache_dir else Ranker()
 
 
 class FlashRankReranker(BaseReranker):
     """
     Local reranker — no API cost, runs on CPU.
-    Uses a small cross-encoder model downloaded once on first use.
+    Uses the bundled model in production and a writable local cache in development.
     """
 
     async def rerank(
@@ -34,11 +36,7 @@ class FlashRankReranker(BaseReranker):
             passages=[{"index": i, "text": doc} for i, doc in enumerate(documents)],
         )
 
-        loop = asyncio.get_event_loop()
-        results = await loop.run_in_executor(
-            None,
-            lambda: ranker.rerank(request),
-        )
+        results = await asyncio.to_thread(ranker.rerank, request)
         reranked = [
             RerankedChunk(
                 index=r["index"],

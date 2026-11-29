@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -9,17 +10,43 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.exceptions import AppException
 from app.rag.factory import get_llm
 from app.rag.hybrid_retriever import RetrievedChunk
-from app.rag.interfaces import BaseLLM
+from app.rag.interfaces import BaseLLM, StructuredOutputRefused
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_FALLBACK = (
     "I couldn’t find that in the published information. "
     "Please contact the business directly."
 )
 PRIVATE_QUESTION = "[Question contained personal contact or health details]"
-CONTACT_DETAILS = re.compile(
-    r"(?i)[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+"
-    r"|(?<!\w)(?:\+?\d[\s().–-]*){7,}"
+EMAIL_ADDRESS = re.compile(r"(?i)[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
+PHONE_NUMBER = re.compile(
+    r"(?<![\w+])(?:"
+    r"\+\d(?:[ \t().–-]{0,3}\d){7,14}"
+    r"|\(?\d{2,5}\)?[ \t.–-]+\d{3,5}[ \t.–-]+\d{3,5}"
+    r"|\d{3,5}[ \t.–-]+\d{6,8}"
+    r"|\d{10,15}"
+    r")(?!\w|[.,]\d)"
 )
+PHONE_WITH_LABEL = re.compile(
+    r"(?i)\b(?:phone|mobile|tel|whatsapp|فون|نمبر)"
+    r"(?:[ \t]+(?:number|no\.?))?[ \t]*[:=]?[ \t]*(?:\d[ \t.-]?){6,8}\d"
+    r"(?!\w|[.,-]\d)"
+)
+CURRENCY_AMOUNT = re.compile(
+    r"(?i)(?<!\w)(?:PKR|USD|GBP|EUR|Rs\.?|[$£€₨])[ \t]*"
+    r"\d+(?:[,٬]\d{3})*(?:[.٫]\d+)?(?!\w)"
+)
+
+
+def contains_contact_details(text: str) -> bool:
+    number_context = CURRENCY_AMOUNT.sub(" ", text)
+    return bool(
+        EMAIL_ADDRESS.search(text)
+        or PHONE_NUMBER.search(number_context)
+        or PHONE_WITH_LABEL.search(number_context)
+    )
+
 
 HOSTED_SYSTEM_PROMPT = """
 Answer questions about the organization using only its published sources.
@@ -49,6 +76,9 @@ class HostedOutput(BaseModel):
     answer: str = Field(max_length=2000)
 
 
+HOSTED_OUTPUT_SCHEMA = HostedOutput.model_json_schema()
+
+
 @dataclass(frozen=True, slots=True)
 class HostedAnswer:
     status: Literal["answered", "unsupported", "sensitive"]
@@ -64,7 +94,7 @@ async def answer_hosted(
     *,
     llm: BaseLLM | None = None,
 ) -> HostedAnswer:
-    if CONTACT_DETAILS.search(question):
+    if contains_contact_details(question):
         return HostedAnswer("sensitive", fallback)
     if not chunks:
         return HostedAnswer("unsupported", fallback)
@@ -87,18 +117,26 @@ async def answer_hosted(
     )
     output = ""
     stream = (llm or get_llm()).generate(
-        prompt=prompt, system=f"{HOSTED_SYSTEM_PROMPT}\n{script}", temperature=0.1
+        prompt=prompt,
+        system=f"{HOSTED_SYSTEM_PROMPT}\n{script}",
+        temperature=0.1,
+        response_schema=HOSTED_OUTPUT_SCHEMA,
     )
-    async with aclosing(stream):
-        async for token in stream:
-            output += token
-            if len(output) > 6000:
-                break
     try:
+        async with aclosing(stream):
+            async for token in stream:
+                output += token
+                if len(output) > 6000:
+                    break
         parsed = HostedOutput.model_validate_json(output)
+    except StructuredOutputRefused:
+        return HostedAnswer("sensitive", fallback)
     except ValidationError:
+        logger.warning("Hosted answer failed schema validation")
         raise AppException(
-            "The answer could not be completed. Please try again.", 502
+            "The answer could not be completed. Please try again.",
+            502,
+            "HOSTED_ANSWER_INVALID",
         ) from None
     if parsed.status != "answered":
         return HostedAnswer(parsed.status, fallback)

@@ -26,6 +26,8 @@ class OllamaLLM(BaseLLM):
         prompt: str,
         system: str,
         temperature: float = 0.7,
+        *,
+        response_schema: dict | None = None,
     ) -> AsyncGenerator[str, None]:
         async with httpx.AsyncClient(timeout=120) as client:
             async with client.stream(
@@ -35,6 +37,11 @@ class OllamaLLM(BaseLLM):
                     "model": self.model,
                     "stream": True,
                     "options": {"temperature": temperature},
+                    **(
+                        {"format": response_schema}
+                        if response_schema is not None
+                        else {}
+                    ),
                     "messages": [
                         {"role": "system", "content": system},
                         {"role": "user", "content": prompt},

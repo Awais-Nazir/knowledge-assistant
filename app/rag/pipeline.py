@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.rag.factory import get_embedder, get_llm, get_reranker
 from app.rag.hybrid_retriever import (
     PrivateDocumentScope,
@@ -21,6 +22,18 @@ async def rank_chunks(
         db=db, embedder=get_embedder(), query=query, scope=scope, top_k=20
     )
     if not candidates:
+        return []
+    minimum = settings.HOSTED_MIN_DENSE_SIMILARITY
+    if (
+        isinstance(scope, PublishedBotScope)
+        and minimum is not None
+        and all(
+            not chunk.keyword_match
+            and chunk.dense_similarity is not None
+            and chunk.dense_similarity < minimum
+            for chunk in candidates
+        )
+    ):
         return []
     reranked = await get_reranker().rerank(
         query=query, documents=[chunk.content for chunk in candidates], top_n=5

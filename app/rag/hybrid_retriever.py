@@ -1,5 +1,5 @@
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,8 @@ class RetrievedChunk:
     content: str
     metadata: dict
     score: float
+    dense_similarity: float | None = None
+    keyword_match: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,24 +64,26 @@ async def hybrid_retrieve(
         document_filter += " AND d.id = ANY(CAST(:document_ids AS uuid[]))"
         params["document_ids"] = [str(value) for value in scope.document_ids]
 
-    eligible_chunks = f"""
+    eligible_chunks = """
         FROM document_chunks AS c
         JOIN documents AS d ON d.id = c.document_id AND d.user_id = c.user_id
-        WHERE {document_filter}
     """
+    embedded_chunks = (
+        eligible_chunks + f" WHERE {document_filter} AND c.embedding IS NOT NULL"
+    )
     if published:
         # Rank the bot's eligible vectors exactly. The global approximate index
         # can otherwise return too few rows after filtering for a small bot.
         dense_prefix = f"""
             WITH bot_chunks AS MATERIALIZED (
                 SELECT c.id, c.document_id, c.content, c.metadata, c.embedding
-                {eligible_chunks} AND c.embedding IS NOT NULL
+                {embedded_chunks}
             )
         """
         dense_source = "FROM bot_chunks AS c"
     else:
         dense_prefix = ""
-        dense_source = eligible_chunks + " AND c.embedding IS NOT NULL"
+        dense_source = embedded_chunks
 
     query_vector = await embedder.embed_query(query)
     vector_str = f"[{','.join(str(x) for x in query_vector)}]"
@@ -101,12 +105,19 @@ async def hybrid_retrieve(
 
     sparse_result = await db.execute(
         text(f"""
+        WITH keyword_query AS (
+            SELECT CAST(string_agg(
+                '(' || CAST(plainto_tsquery('simple', lexeme) AS text) || ')', ' | '
+            ) AS tsquery) AS query
+            FROM unnest(tsvector_to_array(to_tsvector('simple', :query))) AS t(lexeme)
+            WHERE ts_lexize('english_stem', lexeme) IS DISTINCT FROM ARRAY[]::text[]
+        )
         SELECT c.id, c.document_id, c.content, c.metadata,
-               ts_rank_cd(
-                   to_tsvector('simple', c.content), plainto_tsquery('simple', :query)
-               ) AS score
+               ts_rank_cd(to_tsvector('simple', c.content), q.query) AS score
         {eligible_chunks}
-          AND to_tsvector('simple', c.content) @@ plainto_tsquery('simple', :query)
+        CROSS JOIN keyword_query AS q
+        WHERE {document_filter}
+          AND to_tsvector('simple', c.content) @@ q.query
         ORDER BY score DESC, c.id LIMIT :limit
     """),
         {**params, "query": query},
@@ -126,6 +137,7 @@ async def hybrid_retrieve(
             content=row.content,
             metadata=row.metadata or {},
             score=float(row.score),
+            dense_similarity=float(row.score),
         )
         for row in dense_rows
     ]
@@ -157,7 +169,9 @@ def _rrf_fusion(
 
     for rank, chunk in enumerate(sparse):
         scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0) + 1 / (k + rank + 1)
-        chunks[chunk.chunk_id] = chunk
+        chunks[chunk.chunk_id] = replace(
+            chunks.get(chunk.chunk_id, chunk), keyword_match=True
+        )
 
     sorted_ids = sorted(scores.keys(), key=lambda x: scores[x], reverse=True)
 

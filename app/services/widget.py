@@ -58,6 +58,17 @@ def chat_accent(
     return "blue"
 
 
+def www_alias(origin: str | None) -> str | None:
+    if not origin or not origin.startswith("https://"):
+        return None
+    host = origin.removeprefix("https://")
+    alternate = host.removeprefix("www.") if host.startswith("www.") else f"www.{host}"
+    try:
+        return website_origin(f"https://{alternate}")
+    except AppException:
+        return None
+
+
 def widget_icon(bot: Bot) -> WidgetIcon:
     icon = bot.colors.get("widget_icon")
     return icon if icon in get_args(WidgetIcon) else "chat"
