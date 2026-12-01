@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from pydantic import StringConstraints
 
+from app.core.brand_tokens import ACTION
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.models.bot import Bot
@@ -55,7 +56,7 @@ def chat_accent(
         accent in get_args(AccentPreset) or re.fullmatch(HEX_COLOR, accent)
     ):
         return accent
-    return "blue"
+    return ACTION
 
 
 def www_alias(origin: str | None) -> str | None:

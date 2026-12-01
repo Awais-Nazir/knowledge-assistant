@@ -6,6 +6,7 @@ from email.message import EmailMessage
 from html import escape
 from zoneinfo import ZoneInfo
 
+from app.core import brand_tokens as brand
 from app.core.config import settings
 from app.services.email import send_email
 from app.services.usage_quota import QuotaReservation
@@ -77,27 +78,30 @@ def usage_alert_message(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
 </head>
-<body style="margin:0;padding:0;background-color:#f7f6f2;color:#212321;
-             font-family:Arial,sans-serif;">
+<body style="margin:0;padding:0;background-color:{brand.PAPER};color:{brand.INK};
+             font-family:{brand.BODY_FONT};">
 <table role="presentation" width="100%" cellpadding="0"
-       cellspacing="0" bgcolor="#f7f6f2">
+       cellspacing="0" bgcolor="{brand.PAPER}">
   <tr><td align="center" style="padding:24px 12px;">
     <!--[if mso]><table role="presentation" width="552"
         cellpadding="0" cellspacing="0"><tr><td><![endif]-->
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-           bgcolor="#fffefa" style="max-width:552px;border:1px solid #ddded5;">
-      <tr><td style="padding:20px 24px;border-bottom:1px solid #ddded5;
-                     color:#314dd5;font:bold 23px Arial,sans-serif;">Folio</td></tr>
-      <tr><td style="padding:24px;color:#212321;font:16px/1.5 Arial,sans-serif;">
-        <h1 style="margin:0 0 16px;font:bold 24px/1.25 Arial,sans-serif;">
+           bgcolor="{brand.PANEL}" style="max-width:552px;border:1px solid {brand.EDGE};
+                                          border-radius:12px;overflow:hidden;">
+      <tr><td bgcolor="{brand.HEADER}" style="padding:16px 24px;
+                    color:{brand.HEADER_INK};font:26px/1.2 {brand.DISPLAY_FONT};">
+        Folio
+      </td></tr>
+      <tr><td style="padding:24px;color:{brand.INK};font:16px/1.6 {brand.BODY_FONT};">
+        <h1 style="margin:0 0 16px;font:30px/1.15 {brand.DISPLAY_FONT};">
           {escape(title)}
         </h1>
         <p style="margin:0 0 8px;">{escape(usage_line)}</p>
-        <p style="margin:0 0 20px;">{escape(reset_line)}</p>
+        <p style="margin:0 0 20px;color:{brand.MUTED_INK};">{escape(reset_line)}</p>
         <table role="presentation" cellpadding="0" cellspacing="0"><tr>
-          <td bgcolor="#314dd5" style="padding:12px 18px;">
+          <td bgcolor="{brand.ACTION}" style="padding:12px 18px;border-radius:8px;">
             <a href="{escape(usage_url, quote=True)}"
-              style="color:#ffffff;font:bold 16px Arial,sans-serif;
+              style="color:{brand.ACTION_INK};font:bold 16px {brand.BODY_FONT};
                      text-decoration:underline;">View usage</a>
           </td>
         </tr></table>
