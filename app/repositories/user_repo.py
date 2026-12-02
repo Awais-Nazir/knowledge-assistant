@@ -1,3 +1,4 @@
+import hashlib
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -27,6 +28,10 @@ class UserRepository(BaseRepository[User]):
 
 
 class RefreshTokenRepository(BaseRepository[RefreshToken]):
+    @staticmethod
+    def fingerprint(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
     async def create_token(
         self,
         db: AsyncSession,
@@ -37,7 +42,7 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
         return await self.create(
             db,
             user_id=user_id,
-            token=token,
+            token=self.fingerprint(token),
             expires_at=expires_at,
             is_revoked=False,
             created_at=datetime.now(UTC),
@@ -49,7 +54,9 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
         token: str,
     ) -> RefreshToken | None:
         result = await db.execute(
-            select(RefreshToken).where(RefreshToken.token == token)
+            select(RefreshToken).where(
+                RefreshToken.token.in_((self.fingerprint(token), token))
+            )
         )
         return result.scalar_one_or_none()
 
@@ -58,9 +65,11 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
         db: AsyncSession,
         token: str,
     ) -> None:
+        if token.count(".") != 2:
+            return
         await db.execute(
             update(RefreshToken)
-            .where(RefreshToken.token == token)
+            .where(RefreshToken.token.in_((self.fingerprint(token), token)))
             .values(is_revoked=True)
         )
 

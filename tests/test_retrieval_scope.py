@@ -67,7 +67,15 @@ class RetrievalScopeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bot_prompt_never_receives_private_history(self):
         chunk = RetrievedChunk(uuid4(), uuid4(), "The café opens at 9.", {}, 1.0)
+
+        async def generate(**kwargs):
+            yield (
+                '{"status":"answered","answer":"At 9. [Source 1]",'
+                '"evidence":[{"source":1,"quote":"opens at 9"}]}'
+            )
+
         model = Mock()
+        model.generate.side_effect = generate
         citations = []
         scope = PublishedBotScope(uuid4(), uuid4())
         private_summary = "Private workspace summary"

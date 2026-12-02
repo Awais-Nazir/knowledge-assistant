@@ -2,7 +2,6 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -68,7 +67,7 @@ app.add_middleware(RequestLoggingMiddleware)
 
 
 @app.middleware("http")
-async def hosted_privacy_headers(request: Request, call_next):
+async def api_privacy_headers(request: Request, call_next):
     path = request.url.path
     visitor_route = path.startswith("/api/v1/hosted/")
     if visitor_route and request.method == "POST":
@@ -80,11 +79,22 @@ async def hosted_privacy_headers(request: Request, call_next):
             or int(length) > 4096
         ):
             return JSONResponse(
-                status_code=413, content={"message": "Chat request is too large."}
+                status_code=413,
+                content={"message": "Chat request is too large."},
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Robots-Tag": "noindex, nofollow",
+                    "X-Content-Type-Options": "nosniff",
+                },
             )
     response = await call_next(request)
-    if visitor_route or path.startswith("/api/v1/bot"):
-        response.headers["Cache-Control"] = "no-store"
+    if path.startswith("/api/v1/") and path != "/api/v1/product-info":
+        current = response.headers.get("Cache-Control", "")
+        if "no-store" not in {item.strip() for item in current.lower().split(",")}:
+            response.headers["Cache-Control"] = (
+                f"{current}, no-store" if current else "no-store"
+            )
+    response.headers["X-Content-Type-Options"] = "nosniff"
     if visitor_route:
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
     return response
@@ -107,7 +117,16 @@ async def validation_error(request: Request, exc: RequestValidationError):
             status_code=422,
             content={"message": "Check your chat request and try again."},
         )
-    return await request_validation_exception_handler(request, exc)
+    # Preserve field-level feedback without echoing passwords, tokens or PDF/chat input.
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [
+                {key: error[key] for key in ("loc", "msg", "type")}
+                for error in exc.errors()
+            ]
+        },
+    )
 
 
 @app.exception_handler(AppException)

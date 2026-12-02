@@ -220,7 +220,13 @@ class AllowanceApiTests(IsolatedAsyncioTestCase):
 
         async def quote_source(prompt, **kwargs):
             source = json.loads(prompt)["sources"][0]
-            yield source["excerpt"] + " [Source 1]"
+            yield json.dumps(
+                {
+                    "status": "answered",
+                    "answer": source["excerpt"] + " [Source 1]",
+                    "evidence": [{"source": 1, "quote": source["excerpt"][:100]}],
+                }
+            )
 
         with (
             patch("app.rag.pipeline.get_embedder", return_value=embeddings),

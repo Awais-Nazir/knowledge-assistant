@@ -154,7 +154,13 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             ]
 
         async def generate(**kwargs):
-            yield '{"status":"answered","answer":"It opens at 9 AM. [Source 1]"}'
+            yield json.dumps(
+                {
+                    "status": "answered",
+                    "answer": "It opens at 9 AM. [Source 1]",
+                    "evidence": [{"source": 1, "quote": "The clinic opens at 9 AM."}],
+                }
+            )
 
         self.rank = self.enterContext(
             patch("app.api.routers.hosted.rank_chunks", side_effect=rank)

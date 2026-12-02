@@ -1,7 +1,9 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import (
     AlreadyExistsError,
     AuthenticationError,
@@ -45,7 +47,7 @@ class AuthService:
         user = await user_repo.create(
             db,
             email=data.email.lower(),
-            hashed_password=hash_password(data.password),
+            hashed_password=await asyncio.to_thread(hash_password, data.password),
             full_name=data.full_name,
             role="user",
             is_active=True,
@@ -66,7 +68,9 @@ class AuthService:
             raise AuthenticationError("Invalid email or password")
 
         # verify password
-        if not verify_password(data.password, user.hashed_password):
+        if not await asyncio.to_thread(
+            verify_password, data.password, user.hashed_password
+        ):
             raise AuthenticationError("Invalid email or password")
 
         # check account is active
@@ -81,7 +85,9 @@ class AuthService:
         refresh_token = create_refresh_token(subject=str(user.id))
 
         # store refresh token in database
-        expires_at = datetime.now(UTC) + timedelta(days=7)
+        expires_at = datetime.now(UTC) + timedelta(
+            days=settings.REFRESH_TOKEN_EXPIRE_DAYS
+        )
         await refresh_token_repo.create_token(
             db,
             user_id=user.id,
@@ -101,11 +107,14 @@ class AuthService:
     ) -> AccessTokenResponse:
         # decode and validate refresh token
         payload = decode_token(data.refresh_token, expected_type="refresh")
-        _ = payload.get("sub")
 
         # check token exists in database and is not revoked
         token_record = await refresh_token_repo.get_by_token(db, data.refresh_token)
-        if not token_record or token_record.is_revoked:
+        if (
+            not token_record
+            or token_record.is_revoked
+            or str(token_record.user_id) != payload["sub"]
+        ):
             raise AuthenticationError("Invalid or revoked refresh token")
 
         # check token not expired
@@ -116,6 +125,8 @@ class AuthService:
         user = await user_repo.get_by_id(db, token_record.user_id)
         if not user or not user.is_active or not user.hashed_password:
             raise AuthenticationError("User not found or disabled")
+        if token_record.token == data.refresh_token:
+            token_record.token = refresh_token_repo.fingerprint(data.refresh_token)
 
         # issue new access token
         access_token = create_access_token(

@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.rag.factory import get_embedder, get_llm, get_reranker
+from app.rag.grounding import asks_for_model_instructions, grounded_answer
 from app.rag.hybrid_retriever import (
     PrivateDocumentScope,
     PublishedBotScope,
@@ -58,26 +59,16 @@ async def run_rag_pipeline(
     4. Streaming LLM generation
     """
 
+    fallback = "I couldn't find that information in your documents."
+
+    async def answer_text(text: str):
+        yield text
+
+    if asks_for_model_instructions(query):
+        return answer_text(fallback)
     top_chunks = await rank_chunks(db, query, scope)
     if not top_chunks:
-
-        async def _empty():
-            yield "I couldn't find any relevant information in your documents."
-
-        return _empty()
-
-    if citations is not None:
-        citations.extend(
-            {
-                "chunk_id": str(chunk.chunk_id),
-                "document_id": str(chunk.document_id),
-                "chunk_index": chunk.metadata.get("chunk_index"),
-                "document_name": chunk.metadata.get("original_name", "Document"),
-                "page_number": chunk.metadata.get("page_number"),
-                "content_preview": chunk.content,
-            }
-            for chunk in top_chunks
-        )
+        return answer_text(fallback)
 
     # ── Stage 3: Prompt building ───────────────────────────
     system_prompt, user_prompt = build_prompt(
@@ -91,8 +82,26 @@ async def run_rag_pipeline(
         else None,
     )
 
-    # ── Stage 4: Streaming generation ─────────────────────
-    return get_llm().generate(
-        prompt=user_prompt,
-        system=system_prompt,
+    answer = await grounded_answer(
+        get_llm(),
+        system_prompt,
+        user_prompt,
+        [chunk.content for chunk in top_chunks],
+        fallback,
     )
+    if answer.status != "answered":
+        return answer_text(fallback)
+    if citations is not None:
+        citations.extend(
+            {
+                "chunk_id": str(chunk.chunk_id),
+                "document_id": str(chunk.document_id),
+                "chunk_index": chunk.metadata.get("chunk_index"),
+                "document_name": chunk.metadata.get("original_name", "Document"),
+                "page_number": chunk.metadata.get("page_number"),
+                "content_preview": chunk.content,
+            }
+            for chunk in top_chunks
+        )
+
+    return answer_text(answer.text)

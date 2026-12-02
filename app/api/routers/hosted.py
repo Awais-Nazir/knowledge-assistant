@@ -23,6 +23,7 @@ from app.models.bot import Bot, BotSource
 from app.models.document import Document, DocumentStatus
 from app.models.hosted import PublicBotAudit, PublicBotControl, VisitorQuestion
 from app.models.user import User
+from app.rag.grounding import asks_for_model_instructions
 from app.rag.hosted_answer import (
     PRIVATE_QUESTION,
     answer_hosted,
@@ -295,7 +296,10 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                 async with asyncio.timeout(70):
                     question = data.message
                     chunks = []
-                    if not contains_contact_details(question):
+                    if not (
+                        contains_contact_details(question)
+                        or asks_for_model_instructions(question)
+                    ):
                         previous = next(
                             (
                                 message["content"]

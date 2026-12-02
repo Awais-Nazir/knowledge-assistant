@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, require_legacy_auth
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit
 from app.models.user import User
 from app.schemas.auth import (
     AccessTokenResponse,
@@ -28,8 +29,12 @@ legacy_router = APIRouter(
 )
 async def register(
     data: RegisterRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    await rate_limit(
+        "register-ip", request.client.host if request.client else "unknown", 10, 3600
+    )
     return await auth_service.register(db, data)
 
 
@@ -39,8 +44,12 @@ async def register(
 )
 async def login(
     data: LoginRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    peer = request.client.host if request.client else "unknown"
+    await rate_limit("login-ip", peer, 60, 60)
+    await rate_limit("login-account-ip", f"{peer}:{data.email.lower()}", 12, 300)
     return await auth_service.login(db, data)
 
 

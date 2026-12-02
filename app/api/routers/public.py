@@ -11,6 +11,11 @@ from app.core.plans import FREE_LIMITS, MAX_QUESTION_LENGTH
 from app.core.rate_limit import rate_limit
 from app.core.sse import encode_event
 from app.rag.factory import get_llm
+from app.rag.grounding import (
+    GroundedAnswer,
+    asks_for_model_instructions,
+    grounded_answer,
+)
 from app.rag.hybrid_retriever import RetrievedChunk
 from app.rag.prompt_builder import build_prompt
 from app.services.ai_usage import ai_usage_context
@@ -91,26 +96,31 @@ async def demo(data: DemoRequest, request: Request):
     system, prompt = build_prompt(data.message, chunks)
 
     async def events():
-        yield encode_event(
-            {
-                "type": "sources",
-                "citations": [
-                    {
-                        "chunk_id": str(c.chunk_id),
-                        "document_name": c.metadata["original_name"],
-                        "page_number": None,
-                        "content_preview": c.content,
-                    }
-                    for c in chunks
-                ],
-            }
-        )
         try:
+            fallback = "I couldn't find that information in the sample documents."
             with ai_usage_context("public_demo"):
-                async for token in get_llm().generate(
-                    prompt=prompt, system=system, temperature=0.1
-                ):
-                    yield encode_event({"type": "token", "content": token})
+                if asks_for_model_instructions(data.message):
+                    answer = GroundedAnswer("unsupported", fallback)
+                else:
+                    answer = await grounded_answer(
+                        get_llm(), system, prompt, [c.content for c in chunks], fallback
+                    )
+            yield encode_event(
+                {
+                    "type": "sources",
+                    "citations": [
+                        {
+                            "chunk_id": str(c.chunk_id),
+                            "document_name": c.metadata["original_name"],
+                            "page_number": None,
+                            "content_preview": c.content,
+                        }
+                        for c in chunks
+                        if answer.status == "answered"
+                    ],
+                }
+            )
+            yield encode_event({"type": "token", "content": answer.text})
             yield encode_event({"type": "done"})
         except Exception as exc:
             report_error("chat.public_demo", exc)

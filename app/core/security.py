@@ -2,6 +2,7 @@ import hashlib
 import hmac
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import bcrypt
 import jwt
@@ -49,6 +50,7 @@ def create_refresh_token(subject: str) -> str:
         "sub": subject,
         "exp": expire,
         "type": "refresh",
+        "jti": str(uuid4()),
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
 
@@ -59,6 +61,7 @@ def decode_token(token: str, expected_type: str = "access") -> dict[str, Any]:
             token,
             settings.SECRET_KEY,
             algorithms=["HS256"],
+            options={"require": ["exp", "sub", "type"]},
         )
         if payload.get("type") != expected_type:
             raise AuthenticationError("Invalid token type")
