@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.error_reporting import report_error
+from app.core.exceptions import AppException
 from app.core.plans import FREE_LIMITS, MAX_QUESTION_LENGTH
 from app.core.rate_limit import rate_limit
 from app.core.sse import encode_event
@@ -59,7 +60,7 @@ async def product_info():
             and bool(settings.SMTP_HOST and settings.SMTP_FROM)
         ),
         "support_email": settings.SUPPORT_EMAIL or None,
-        "demo_questions_per_hour": 10,
+        "demo_questions_per_hour": 10 if settings.ENABLE_LIVE_PUBLIC_DEMO else 0,
         "sample_documents": SAMPLE_DOCUMENTS,
     }
 
@@ -70,6 +71,10 @@ class DemoRequest(BaseModel):
 
 @router.post("/demo")
 async def demo(data: DemoRequest, request: Request):
+    if not settings.ENABLE_LIVE_PUBLIC_DEMO:
+        raise AppException(
+            "Try the sample chat on the Folio homepage.", 404, "LIVE_DEMO_DISABLED"
+        )
     await rate_limit(
         "folio-demo", request.client.host if request.client else "unknown", 10, 3600
     )

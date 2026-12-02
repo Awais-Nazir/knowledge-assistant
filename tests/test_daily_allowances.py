@@ -1,12 +1,14 @@
 import asyncio
 import io
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi import Depends
@@ -113,8 +115,9 @@ class AllowanceApiTests(IsolatedAsyncioTestCase):
             self.owner = owner.id
 
         async def get_test_db():
-            async with self.sessions.begin() as db:
+            async with self.sessions() as db:
                 yield db
+                await db.commit()
 
         async def get_test_owner(db: AsyncSession = Depends(get_db)):
             return await db.get(User, self.owner)
@@ -159,6 +162,124 @@ class AllowanceApiTests(IsolatedAsyncioTestCase):
         self.assertEqual(
             (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 1
         )
+
+    async def test_answer_content_counts_even_if_finalization_fails(self):
+        async def partial(*args):
+            async def events():
+                yield {"type": "token", "content": "Part of the answer"}
+                raise RuntimeError("Test interruption")
+
+            return events()
+
+        with patch("app.api.routers.chat.chat_service.chat", side_effect=partial):
+            reply = await self.http.post("/api/v1/chat", json={"message": "Hours?"})
+        self.assertIn('"type":"error"', reply.text)
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 1
+        )
+
+    async def test_anonymous_demo_disabled_before_provider(self):
+        with (
+            patch.object(settings, "ENABLE_LIVE_PUBLIC_DEMO", False),
+            patch("app.api.routers.public.get_llm") as provider,
+        ):
+            reply = await self.http.post("/api/v1/demo", json={"message": "Hours?"})
+        self.assertEqual(reply.status_code, 404)
+        provider.assert_not_called()
+
+    async def test_uploaded_pdf_processed_once_and_returned_as_private_chat_source(
+        self,
+    ):
+        from app.workers.embedding_tasks import process_document
+
+        upload = await self.http.post(
+            "/api/v1/documents",
+            files={"file": ("policy.pdf", FIXTURE_PDF.read_bytes(), "application/pdf")},
+        )
+        self.assertEqual(upload.status_code, 201)
+        doc_id = upload.json()["id"]
+        vector = [1.0] + [0.0] * 1535
+
+        async def embed(texts):
+            await asyncio.sleep(0.1)
+            return [vector for _ in texts]
+
+        embeddings = SimpleNamespace(
+            embed=AsyncMock(side_effect=embed),
+            embed_query=AsyncMock(return_value=vector),
+            aclose=AsyncMock(),
+        )
+        with (
+            patch.object(settings, "DATABASE_URL", TEST_DATABASE_URL),
+            patch("app.rag.factory.create_embedder", return_value=embeddings),
+        ):
+            await asyncio.gather(
+                *(asyncio.to_thread(process_document.run, doc_id) for _ in range(2))
+            )
+        embeddings.embed.assert_awaited_once()
+
+        async def quote_source(prompt, **kwargs):
+            source = json.loads(prompt)["sources"][0]
+            yield source["excerpt"] + " [Source 1]"
+
+        with (
+            patch("app.rag.pipeline.get_embedder", return_value=embeddings),
+            patch(
+                "app.rag.pipeline.get_reranker",
+                return_value=SimpleNamespace(
+                    rerank=AsyncMock(return_value=[SimpleNamespace(index=0)])
+                ),
+            ),
+            patch(
+                "app.rag.pipeline.get_llm",
+                return_value=SimpleNamespace(generate=quote_source),
+            ),
+        ):
+            response = await self.http.post(
+                "/api/v1/chat",
+                json={"message": "What does the policy say?", "document_ids": [doc_id]},
+            )
+        events = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        self.assertEqual(events[-1]["type"], "done")
+        citation = next(
+            event["citations"][0] for event in events if event["type"] == "sources"
+        )
+        self.assertEqual(citation["document_id"], doc_id)
+        self.assertGreaterEqual(citation["page_number"], 1)
+        self.assertTrue(citation["content_preview"].strip())
+        self.assertEqual(
+            next(e["content"] for e in events if e["type"] == "token"),
+            citation["content_preview"] + " [Source 1]",
+        )
+
+    async def test_redelivered_processing_job_does_not_repeat_provider_request(self):
+        from uuid import UUID
+
+        from app.models.document import Document, DocumentStatus
+        from app.workers.embedding_tasks import process_document
+
+        upload = await self.http.post(
+            "/api/v1/documents",
+            files={"file": ("policy.pdf", FIXTURE_PDF.read_bytes(), "application/pdf")},
+        )
+        self.assertEqual(upload.status_code, 201)
+        document_id = UUID(upload.json()["id"])
+        async with self.sessions.begin() as db:
+            document = await db.get(Document, document_id)
+            document.status = DocumentStatus.PROCESSING
+        with (
+            patch.object(settings, "DATABASE_URL", TEST_DATABASE_URL),
+            patch("app.rag.factory.create_embedder") as provider,
+        ):
+            await asyncio.to_thread(process_document.run, str(document_id))
+        provider.assert_not_called()
+        async with self.sessions() as db:
+            document = await db.get(Document, document_id)
+            self.assertEqual(document.status, DocumentStatus.FAILED)
 
     async def test_upload_rejects_scans_and_keeps_daily_count_after_deletion(self):
         blank = PdfWriter()

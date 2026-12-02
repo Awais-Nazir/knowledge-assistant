@@ -46,6 +46,18 @@ class ChatSessionRepository(BaseRepository[ChatSession]):
 
 
 class ChatMessageRepository(BaseRepository[ChatMessage]):
+    async def get_summary_batch(
+        self, db: AsyncSession, session_id: uuid.UUID, offset: int, limit: int
+    ) -> list[ChatMessage]:
+        result = await db.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.created_at, ChatMessage.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return list(result)
+
     async def get_session_messages(
         self,
         db: AsyncSession,

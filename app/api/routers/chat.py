@@ -47,27 +47,29 @@ async def chat(
         await asyncio.shield(reservation.settle(refund=True))
         raise
 
-    completed = False
+    counts_toward_limit = False
 
     async def settle() -> None:
         await finish_message(
             reservation,
-            completed=completed,
+            completed=counts_toward_limit,
             email=current_user.email,
             limit=limits.messages_per_day,
             time_zone=current_user.time_zone,
         )
 
     async def event_stream():
-        nonlocal completed
+        nonlocal counts_toward_limit
         try:
             with ai_usage_context(
                 "private_chat", current_user.id, current_user.time_zone
             ):
                 async with aclosing(stream):
                     async for event in stream:
+                        if event.get("type") == "token" and event.get("content"):
+                            counts_toward_limit = True
                         yield encode_event(event)
-            completed = True
+            counts_toward_limit = True
             yield 'data: {"type":"done"}\n\n'
         except AppException as exc:
             report_error("chat.private", exc)

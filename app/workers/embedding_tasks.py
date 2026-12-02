@@ -9,6 +9,7 @@ def process_document(self, document_id: str):
         import uuid
         from contextlib import AsyncExitStack
 
+        from sqlalchemy import text
         from sqlalchemy.ext.asyncio import (
             async_sessionmaker,
             create_async_engine,
@@ -29,6 +30,15 @@ def process_document(self, document_id: str):
 
         async with AsyncExitStack() as stack:
             stack.push_async_callback(engine.dispose)
+            # The status transaction commits before embedding so the dashboard sees
+            # progress. Hold a separate transaction lock across those commits.
+            lock = await stack.enter_async_context(engine.begin())
+            acquired = await lock.scalar(
+                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"folio:ingest:{uuid.UUID(document_id)}"},
+            )
+            if not acquired:
+                return
             db = await stack.enter_async_context(SessionLocal())
             document = await document_repo.get_by_id(db, uuid.UUID(document_id))
             if not document or document.status in (
@@ -36,14 +46,22 @@ def process_document(self, document_id: str):
                 DocumentStatus.FAILED,
             ):
                 return
-
-            try:
-                # mark as processing
+            if document.status == DocumentStatus.PROCESSING:
+                # The prior worker lost its lock after committing the marker.
+                # Its provider request may already have been billed.
                 await document_repo.update_status(
-                    db, document, DocumentStatus.PROCESSING
+                    db,
+                    document,
+                    DocumentStatus.FAILED,
+                    error_message=(
+                        "Processing stopped. Remove the file and upload it again."
+                    ),
                 )
                 await db.commit()
+                return
 
+            embedding_started = False
+            try:
                 # load file from storage
                 storage = get_storage()
                 file_path = await storage.get_url(document.storage_path)
@@ -83,6 +101,10 @@ def process_document(self, document_id: str):
                 owner = await db.get(User, document.user_id)
                 if owner is None:
                     return
+                await document_repo.update_status(
+                    db, document, DocumentStatus.PROCESSING
+                )
+                await db.commit()
                 with ai_usage_context(
                     "document_ingestion",
                     owner.id,
@@ -90,6 +112,7 @@ def process_document(self, document_id: str):
                     sessions=SessionLocal,
                 ):
                     for offset in range(0, len(chunks), 64):
+                        embedding_started = True
                         vectors.extend(
                             await embedder.embed(chunks[offset : offset + 64])
                         )
@@ -131,7 +154,7 @@ def process_document(self, document_id: str):
 
             except Exception as exc:
                 await db.rollback()
-                if self.request.retries < self.max_retries:
+                if not embedding_started and self.request.retries < self.max_retries:
                     # Keep the page reservation through transient worker retries.
                     raise self.retry(exc=exc, countdown=60)
                 document = await document_repo.get_by_id(db, uuid.UUID(document_id))

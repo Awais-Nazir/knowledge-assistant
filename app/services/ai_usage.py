@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -97,7 +98,8 @@ async def meter_openai(
         (
             price
             for name, price in _PRICES.items()
-            if model == name or model.startswith(name + "-")
+            if model == name
+            or re.fullmatch(rf"{re.escape(name)}-\d{{4}}-\d{{2}}-\d{{2}}", model)
         ),
         None,
     )

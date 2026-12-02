@@ -664,6 +664,7 @@ class HostedChatTests(IsolatedAsyncioTestCase):
 
     async def test_hosted_appearance_survives_legacy_updates(self):
         slug = await self.publish()
+        widget_accent = (await self.http.get("/api/v1/bot/widget")).json()["accent"]
         current = (await self.http.get("/api/v1/bot")).json()
         updated = await self.http.put(
             "/api/v1/bot",
@@ -681,7 +682,7 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(profile["subtitle"], "Booking and opening hours")
         self.assertEqual(profile["hosted_accent"], "violet")
         self.assertEqual(
-            (await self.http.get("/api/v1/bot/widget")).json()["accent"], "blue"
+            (await self.http.get("/api/v1/bot/widget")).json()["accent"], widget_accent
         )
 
     async def test_stream_withholds_unvalidated_provider_text_and_refunds(self):

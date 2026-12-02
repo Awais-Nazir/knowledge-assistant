@@ -71,28 +71,17 @@ async def hybrid_retrieve(
     embedded_chunks = (
         eligible_chunks + f" WHERE {document_filter} AND c.embedding IS NOT NULL"
     )
-    if published:
-        # Rank the bot's eligible vectors exactly. The global approximate index
-        # can otherwise return too few rows after filtering for a small bot.
-        dense_prefix = f"""
-            WITH bot_chunks AS MATERIALIZED (
-                SELECT c.id, c.document_id, c.content, c.metadata, c.embedding
-                {embedded_chunks}
-            )
-        """
-        dense_source = "FROM bot_chunks AS c"
-    else:
-        dense_prefix = ""
-        dense_source = embedded_chunks
-
     query_vector = await embedder.embed_query(query)
     vector_str = f"[{','.join(str(x) for x in query_vector)}]"
     dense_results = await db.execute(
         text(f"""
-            {dense_prefix}
+            WITH scoped_chunks AS MATERIALIZED (
+                SELECT c.id, c.document_id, c.content, c.metadata, c.embedding
+                {embedded_chunks}
+            )
             SELECT c.id, c.document_id, c.content, c.metadata,
                    1 - (c.embedding <=> CAST(:vector AS vector)) AS score
-            {dense_source}
+            FROM scoped_chunks AS c
             ORDER BY c.embedding <=> CAST(:vector AS vector)
             LIMIT :limit
         """),

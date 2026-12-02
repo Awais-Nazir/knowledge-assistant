@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     RERANKER_PROVIDER: str = "flashrank"
     HOSTED_MIN_DENSE_SIMILARITY: float | None = Field(default=None, ge=0, le=1)
     HOSTED_BOT_HOURLY_LIMIT: int = Field(default=25, ge=1)
+    ENABLE_LIVE_PUBLIC_DEMO: bool = False
     AI_MONTHLY_BUDGET_USD: Decimal = Field(default=Decimal("95"), gt=0)
     AI_DAILY_ACCOUNT_TOKENS: int = Field(default=300_000, gt=0)
 
