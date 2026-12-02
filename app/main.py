@@ -161,7 +161,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         exc,
         route_template=getattr(request.scope.get("route"), "path", None),
     )
-    logger.error("unhandled exception", exc_info=exc, path=request.url.path)
+    logger.error(
+        "unhandled exception", error_type=type(exc).__name__, path=request.url.path
+    )
     return JSONResponse(
         status_code=500,
         content={

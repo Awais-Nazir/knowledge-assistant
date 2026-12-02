@@ -37,7 +37,9 @@ def setup_logging(debug: bool = False) -> None:
         foreign_pre_chain=shared_processors,
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            structlog.dev.ConsoleRenderer()
+            structlog.dev.ConsoleRenderer(
+                exception_formatter=structlog.dev.plain_traceback
+            )
             if debug
             else structlog.processors.JSONRenderer(),
         ],

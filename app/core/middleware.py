@@ -28,7 +28,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
         except Exception as exc:
-            logger.error("request failed", exc_info=exc)
+            logger.error("request failed", error_type=type(exc).__name__)
             raise
 
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
