@@ -37,9 +37,15 @@ holds the working HTTPS configuration and Certbot files.
 ### Clerk production sign-in and verification email
 
 Select the **Production** instance in the Clerk Dashboard. In **User & authentication**,
-enable sign-in by email verification code and turn off password sign-in. Keep Google
-enabled under **Social connections**. Open Folio in a private browser window and check
-both options after saving.
+open the **Email** tab and enable **Email verification code** under **Sign-in with
+email**. In the **Password** tab, turn off **Sign-up with password** and save.
+Turning off **Require a password at sign-up** alone leaves passwords enabled as an
+optional credential. Keep Google enabled under **Social connections**. Open Folio in
+a private browser window and check Google and the email code flow after saving.
+
+Clerk preserves passwords that existing users have already set. Check whether any
+accounts rely on a password before planning a transition to email codes.
+[Clerk sign-in settings](https://clerk.com/docs/guides/configure/auth-strategies/sign-up-sign-in-options#password)
 
 To receive deletions made in Clerk, subscribe the production instance to
 `user.deleted` at `https://api-ai-rag.awaisnazir.tech/api/v1/webhooks/clerk`.
