@@ -1,13 +1,13 @@
 """Folio visual roles for server-rendered email and default widget settings."""
 
-PAPER = "#f6f1e7"
-PANEL = "#fffbf4"
-INK = "#14201b"
-MUTED_INK = "#4b5d51"
-EDGE = "#58685d"
-ACTION = "#1f5c4a"
+PAPER = "#f9fbfd"
+PANEL = "#ffffff"
+INK = "#0a192f"
+MUTED_INK = "#4a5b6e"
+EDGE = "#687d94"
+ACTION = "#0f52b5"
 ACTION_INK = "#ffffff"
-HEADER = "#12352b"
+HEADER = "#0b3a53"
 HEADER_INK = PANEL
 BODY_FONT = "Arial,sans-serif"
-DISPLAY_FONT = "Georgia,serif"
+DISPLAY_FONT = BODY_FONT

@@ -327,7 +327,8 @@ docker run --rm --network none --volumes-from ka_app \
      -c 'SELECT version_num FROM alembic_version;'
    ```
 
-   Expect `healthy`, a worker `pong`, and migration `f01820261129`. If the
+   Expect `healthy`, a worker `pong`, and a revision matching `alembic heads`
+   in the release image. If the
    worker is still starting, wait for the `ready` line in its logs and repeat
    the ping. Close any Azure inbound rule for port 8000 because Compose now
    publishes the API through nginx on 443. If Compose fails,
