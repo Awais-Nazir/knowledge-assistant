@@ -11,6 +11,7 @@ from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+from docx import Document as WordDocument
 from fastapi import Depends
 from httpx import ASGITransport, AsyncClient
 from pypdf import PdfReader, PdfWriter
@@ -23,6 +24,7 @@ from app.core.database import get_db
 from app.core.exceptions import AppException
 from app.main import app
 from app.models import UsageEvent, User
+from app.rag.chunker import DOCX_MIME_TYPE
 from app.services.ai_usage import ai_usage_context, meter_openai
 from app.services.usage_quota import daily_usage, next_midnight, reserve_daily_usage
 
@@ -190,11 +192,62 @@ class AllowanceApiTests(IsolatedAsyncioTestCase):
     async def test_uploaded_pdf_processed_once_and_returned_as_private_chat_source(
         self,
     ):
+        await self.check_document_chat(
+            "policy.pdf", FIXTURE_PDF.read_bytes(), "application/pdf"
+        )
+
+    async def test_word_and_text_uploads_process_and_cite_passages(self):
+        doc = WordDocument()
+        doc.add_paragraph("Library policy")
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = "Books are due Thursday."
+        output = io.BytesIO()
+        doc.save(output)
+        await self.check_document_chat(
+            "policy.DOCX", output.getvalue(), "application/octet-stream"
+        )
+        await self.check_document_chat(
+            "policy.txt", b"Books are due Thursday.", "text/plain"
+        )
+        usage = (await self.http.get("/api/v1/usage")).json()
+        self.assertEqual(usage["stored_pdf_pages"]["used"], 2)
+        self.assertEqual(usage["uploads"]["used"], 2)
+
+    async def test_document_formats_share_capacity_and_reject_invalid_files(self):
+        async def upload(name, data, mime):
+            return await self.http.post(
+                "/api/v1/documents", files={"file": (name, data, mime)}
+            )
+
+        for name, data, mime, status in [
+            ("notes.doc", b"legacy", "application/msword", 415),
+            ("notes.docx", b"invalid package", DOCX_MIME_TYPE, 422),
+            ("notes.txt", b"\x00data", "text/plain", 422),
+            ("notes.txt", b"   ", "text/plain", 422),
+        ]:
+            with self.subTest(name=name):
+                self.assertEqual((await upload(name, data, mime)).status_code, status)
+        self.assertEqual(
+            (
+                await upload("policy.pdf", FIXTURE_PDF.read_bytes(), "application/pdf")
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            (await upload("large.txt", b"x" * 24001, "text/plain")).status_code, 422
+        )
+        self.assertEqual(
+            (await upload("fits.txt", b"x" * 24000, "text/plain")).status_code, 201
+        )
+        usage = (await self.http.get("/api/v1/usage")).json()
+        self.assertEqual(usage["stored_pdf_pages"]["used"], 10)
+        self.assertEqual(usage["uploads"]["used"], 2)
+
+    async def check_document_chat(self, name, content, mime):
         from app.workers.embedding_tasks import process_document
 
         upload = await self.http.post(
             "/api/v1/documents",
-            files={"file": ("policy.pdf", FIXTURE_PDF.read_bytes(), "application/pdf")},
+            files={"file": (name, content, mime)},
         )
         self.assertEqual(upload.status_code, 201)
         doc_id = upload.json()["id"]
@@ -255,7 +308,12 @@ class AllowanceApiTests(IsolatedAsyncioTestCase):
             event["citations"][0] for event in events if event["type"] == "sources"
         )
         self.assertEqual(citation["document_id"], doc_id)
-        self.assertGreaterEqual(citation["page_number"], 1)
+        if name.endswith(".pdf"):
+            self.assertGreaterEqual(citation["page_number"], 1)
+        else:
+            self.assertIsNone(citation["page_number"])
+            self.assertIn("Thursday", citation["content_preview"])
+        self.assertEqual(citation["document_name"], name)
         self.assertTrue(citation["content_preview"].strip())
         self.assertEqual(
             next(e["content"] for e in events if e["type"] == "token"),

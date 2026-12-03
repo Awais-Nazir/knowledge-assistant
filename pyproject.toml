@@ -37,6 +37,7 @@ dependencies = [
     # ── Document parsing ───────────────────────────────────────
     "pypdf>=6.21.4",              # PDF text extraction
     "python-docx>=1.1.0",         # DOCX text extraction
+    "lxml>=6.2.0",                # bounded parsing of Word document XML
 
     # ── RAG — Embeddings ───────────────────────────────────────
     "openai>=1.35.0",             # OpenAI embeddings + LLM

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from pathlib import Path
 
 from fastapi import UploadFile
 from pypdf import PdfReader
@@ -19,14 +20,18 @@ from app.core.exceptions import (
 from app.core.plans import account_plan
 from app.models.document import Document, DocumentStatus
 from app.models.user import User
-from app.rag.chunker import extract_sections
+from app.rag.chunker import (
+    CHARACTERS_PER_PAGE,
+    DOCUMENT_TYPES,
+    PDF_MIME_TYPE,
+    extract_sections,
+)
 from app.repositories.document_repo import document_repo
 from app.schemas.document import DocumentListResponse, DocumentResponse
 from app.services.usage_quota import reserve_daily_usage
 from app.storage.local import get_storage
 
-PDF_MIME_TYPE = "application/pdf"
-_pdf_scan_slot = asyncio.Semaphore(1)
+_document_scan_slot = asyncio.Semaphore(1)
 logger = logging.getLogger(__name__)
 
 
@@ -48,12 +53,27 @@ def _validate_pdf(file_bytes: bytes, page_limit: int) -> int:
     return len(sections)
 
 
-def _legacy_pdf_page_count(path: str, fallback: int) -> int:
+def _legacy_page_count(path: str, mime_type: str, fallback: int) -> int:
     try:
-        with open(path, "rb") as pdf:
-            return len(PdfReader(pdf).pages)
+        if mime_type == PDF_MIME_TYPE:
+            with open(path, "rb") as pdf:
+                return len(PdfReader(pdf).pages)
+        return _document_pages(Path(path).read_bytes(), mime_type, fallback)
     except Exception:
         return fallback
+
+
+def _document_pages(content: bytes, mime_type: str, page_limit: int) -> int:
+    if mime_type == PDF_MIME_TYPE:
+        return _validate_pdf(content, page_limit)
+    try:
+        sections = extract_sections(content, mime_type)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    if not any(text.strip() for _, text in sections):
+        raise ValidationError("This document has no readable text.")
+    size = sum(len(text) for _, text in sections)
+    return (size + CHARACTERS_PER_PAGE - 1) // CHARACTERS_PER_PAGE
 
 
 class DocumentService:
@@ -61,7 +81,7 @@ class DocumentService:
         documents = await db.scalars(
             select(Document).where(
                 Document.user_id == user.id,
-                Document.mime_type == PDF_MIME_TYPE,
+                Document.mime_type.in_(DOCUMENT_TYPES.values()),
                 Document.status != DocumentStatus.FAILED,
             )
         )
@@ -71,12 +91,15 @@ class DocumentService:
             if document.page_count is not None:
                 total += document.page_count
             else:
-                # Read pre-quota PDFs from storage. An unreadable legacy file
+                # Read pre-quota files from storage. An unreadable legacy file
                 # reserves the allowance until the owner removes it.
                 path = await get_storage().get_url(document.storage_path)
-                async with _pdf_scan_slot:
+                async with _document_scan_slot:
                     total += await asyncio.to_thread(
-                        _legacy_pdf_page_count, path, limits.stored_pdf_pages
+                        _legacy_page_count,
+                        path,
+                        document.mime_type,
+                        limits.stored_pdf_pages,
                     )
         return total
 
@@ -87,10 +110,18 @@ class DocumentService:
         file: UploadFile,
     ) -> DocumentResponse:
         _, limits = account_plan(user)
-        if file.content_type != PDF_MIME_TYPE:
+        suffix = Path(file.filename or "").suffix.lower()
+        reported = (file.content_type or "").split(";", 1)[0].strip().lower()
+        if not suffix and reported == PDF_MIME_TYPE:
+            suffix = ".pdf"
+        mime_type = DOCUMENT_TYPES.get(suffix)
+        accepted_mime = {"", "application/octet-stream", mime_type}
+        if suffix == ".docx":
+            accepted_mime.update(("application/zip", "application/x-zip-compressed"))
+        if mime_type is None or reported not in accepted_mime:
             raise UnsupportedFileTypeError(
-                file_type=file.content_type,
-                allowed_types=[PDF_MIME_TYPE],
+                file_type=suffix or reported,
+                allowed_types=list(DOCUMENT_TYPES),
             )
 
         max_bytes = limits.pdf_size_mb * 1024 * 1024
@@ -98,14 +129,14 @@ class DocumentService:
         if len(file_bytes) > max_bytes:
             raise FileTooLargeError(max_size_mb=limits.pdf_size_mb)
 
-        async with _pdf_scan_slot:
+        async with _document_scan_slot:
             page_count = await asyncio.to_thread(
-                _validate_pdf, file_bytes, limits.stored_pdf_pages
+                _document_pages, file_bytes, mime_type, limits.stored_pdf_pages
             )
         reservation = await reserve_daily_usage(
             user.id, user.time_zone, "uploads", limits.uploads_per_day
         )
-        unique_name = f"{uuid.uuid4()}.pdf"
+        unique_name = f"{uuid.uuid4()}{suffix}"
         storage_path = f"users/{user.id}/documents/{unique_name}"
         from app.workers.embedding_tasks import process_document
 
@@ -121,7 +152,7 @@ class DocumentService:
             current_pages = await self.stored_pdf_pages(db, user)
             if current_pages + page_count > limits.stored_pdf_pages:
                 raise ValidationError(
-                    f"Your workspace can store {limits.stored_pdf_pages} PDF pages. "
+                    f"Your storage limit is {limits.stored_pdf_pages} document pages. "
                     "Remove a document before adding more pages."
                 )
             try:
@@ -131,7 +162,7 @@ class DocumentService:
                     user_id=user.id,
                     filename=unique_name,
                     original_name=file.filename or unique_name,
-                    mime_type=PDF_MIME_TYPE,
+                    mime_type=mime_type,
                     file_size=len(file_bytes),
                     page_count=page_count,
                     storage_path=storage_path,

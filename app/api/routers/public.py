@@ -55,7 +55,7 @@ async def product_info():
         "max_uploads_per_day": FREE_LIMITS.uploads_per_day,
         "max_messages_per_day": FREE_LIMITS.messages_per_day,
         "max_document_chunks": settings.MAX_DOCUMENT_CHUNKS,
-        "formats": ["PDF"],
+        "formats": ["PDF", "DOCX", "TXT"],
         "ocr_supported": False,
         "pricing": settings.PRICING_DESCRIPTION,
         "answer_provider": settings.LLM_PROVIDER,
