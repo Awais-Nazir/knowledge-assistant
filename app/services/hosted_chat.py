@@ -120,6 +120,8 @@ class HostedTarget:
         namespace = "preview" if self.preview else self.bot.hosted_slug
         if self.widget_origin:
             namespace = f"widget/{self.widget_origin}/{self.bot.widget_revision}"
+        elif not self.preview and self.bot.hosted_session_revision:
+            namespace = f"{namespace}/{self.bot.hosted_session_revision}"
         context = ":".join(
             [
                 str(self.bot.id),

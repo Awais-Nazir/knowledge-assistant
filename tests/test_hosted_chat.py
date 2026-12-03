@@ -578,17 +578,55 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         await self.http.put(
             "/api/v1/admin/public-bots", json={"paused": False}, headers=admin
         )
-        await self.http.put("/api/v1/bot/hosted-link", json={"enabled": False})
+        before_pause = await self.visitor(slug)
+        disabled = await self.http.put(
+            "/api/v1/bot/hosted-link", json={"enabled": False}
+        )
+        self.assertEqual(disabled.json()["hosted_slug"], slug)
+        lookup = "/api/v1/hosted/resolve"
+        self.assertEqual(
+            (await self.http.post(lookup, json={"slug": slug})).status_code, 404
+        )
         restored = await self.http.put(
             "/api/v1/bot/hosted-link", json={"enabled": True}
         )
-        self.assertNotEqual(restored.json()["hosted_slug"], slug)
+        self.assertEqual(restored.json()["hosted_slug"], slug)
+        self.assertEqual(
+            (await self.ask(slug, before_pause, "Hours?")).status_code, 409
+        )
+        active_session = await self.visitor(slug)
+        reset = "/api/v1/bot/hosted-link/reset"
+        replaced = await self.http.post(reset, json={"slug": slug})
+        new_slug = replaced.json()["hosted_slug"]
+        self.assertNotEqual(new_slug, slug)
+        self.assertTrue(replaced.json()["enabled"])
+        self.assertEqual(
+            (await self.http.post(reset, json={"slug": slug})).status_code, 409
+        )
+        self.assertEqual(
+            (await self.ask(new_slug, active_session, "Hours?")).status_code, 409
+        )
         self.assertEqual(
             (
                 await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
             ).status_code,
             404,
         )
+        await self.visitor(new_slug)
+        await self.http.put("/api/v1/bot/hosted-link", json={"enabled": False})
+        reset_off = await self.http.post(reset, json={"slug": new_slug})
+        off_slug = reset_off.json()["hosted_slug"]
+        self.assertNotEqual(off_slug, new_slug)
+        self.assertFalse(reset_off.json()["enabled"])
+        self.assertEqual(
+            (await self.http.post(lookup, json={"slug": off_slug})).status_code, 404
+        )
+        enabled = await self.http.put("/api/v1/bot/hosted-link", json={"enabled": True})
+        self.assertEqual(enabled.json()["hosted_slug"], off_slug)
+        self.assertEqual(
+            (await self.http.post(lookup, json={"slug": new_slug})).status_code, 404
+        )
+        await self.visitor(off_slug)
         async with self.sessions() as db:
             audit = (
                 await db.scalars(

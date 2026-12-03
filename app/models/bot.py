@@ -33,6 +33,9 @@ class Bot(UUIDMixin, TimestampMixin, Base):
         UUID(as_uuid=True), server_default=text("gen_random_uuid()")
     )
     hosted_slug: Mapped[str | None] = mapped_column(String(128))
+    hosted_session_revision: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True)
+    )
     greeting: Mapped[str | None] = mapped_column(Text)
     display_name: Mapped[str | None] = mapped_column(String(100))
     publication_revision: Mapped[uuid.UUID] = mapped_column(

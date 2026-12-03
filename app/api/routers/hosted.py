@@ -186,8 +186,25 @@ async def set_hosted_link(data: PublishRequest, db: Database, owner: Owner):
     if data.enabled != bot.hosted_link_enabled:
         bot.hosted_link_enabled = data.enabled
         if data.enabled:
-            bot.hosted_slug = secrets.token_urlsafe(32)
+            if bot.hosted_slug is None:
+                bot.hosted_slug = secrets.token_urlsafe(32)
             bot.is_enabled = True
+        else:
+            bot.hosted_session_revision = uuid.uuid4()
+    await db.flush()
+    result = await owner_profile(db, owner, bot)
+    await db.commit()
+    return result
+
+
+@owner_router.post("/hosted-link/reset")
+async def reset_hosted_link(data: HostedLink, db: Database, owner: Owner):
+    bot = await owner_bot(db, owner, lock=True)
+    if bot.hosted_slug != data.slug:
+        raise AppException(
+            "The link has changed. Reload settings before resetting it.", 409
+        )
+    bot.hosted_slug = secrets.token_urlsafe(32)
     await db.flush()
     result = await owner_profile(db, owner, bot)
     await db.commit()
