@@ -18,6 +18,7 @@ from app.models.document import Document, DocumentStatus
 from app.models.hosted import PublicBotControl
 from app.models.user import User
 from app.rag.hosted_answer import DEFAULT_FALLBACK
+from app.services.activation import activation_pending, require_activation
 from app.services.clerk_auth import verified_clerk_profile
 from app.services.widget import chat_accent, widget_icon, www_alias
 
@@ -64,6 +65,7 @@ def publisher_verification_key(owner: User) -> str:
 
 
 async def verify_publisher(owner: User, *, allow_cached: bool = False) -> str:
+    require_activation(owner)
     if (
         settings.AUTH_PROVIDER != "clerk"
         or not owner.clerk_user_id
@@ -162,6 +164,8 @@ async def public_target(
     if record is None:
         raise unavailable()
     bot, owner = record
+    if activation_pending(owner):
+        raise unavailable()
     alternate = (
         www_alias(bot.allowed_domain) if widget and bot.widget_allow_www else None
     )

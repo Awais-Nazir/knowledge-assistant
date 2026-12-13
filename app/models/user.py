@@ -48,6 +48,17 @@ class User(UUIDMixin, TimestampMixin, Base):
     )
     plan: Mapped[str] = mapped_column(String(32), server_default="free")
     plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    activation_status: Mapped[str] = mapped_column(
+        String(32), server_default="not_required"
+    )
+    activation_plan: Mapped[str | None] = mapped_column(String(32))
+    activation_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    activation_email_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     time_zone: Mapped[str] = mapped_column(String(64), server_default="UTC")
     time_zone_detected: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false")

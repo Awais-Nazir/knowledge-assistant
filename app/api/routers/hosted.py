@@ -31,6 +31,7 @@ from app.rag.hosted_answer import (
 )
 from app.rag.hybrid_retriever import PublishedBotScope
 from app.rag.pipeline import rank_chunks
+from app.services.activation import activation_pending
 from app.services.ai_usage import ai_usage_context
 from app.services.hosted_chat import (
     HostedTarget,
@@ -120,7 +121,8 @@ async def owner_profile(db: AsyncSession, owner: User, bot: Bot) -> dict:
         "enabled": bot.is_enabled and bot.hosted_link_enabled,
         "paused": await public_bots_paused(db),
         "revision": bot.publication_revision,
-        "can_publish": bool(owner.clerk_user_id),
+        "can_publish": bool(owner.clerk_user_id) and not activation_pending(owner),
+        "activation_pending": activation_pending(owner),
     }
 
 

@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.routers.account import router as account_router
+from app.api.routers.activation import router as activation_router
 from app.api.routers.auth import legacy_router
 from app.api.routers.auth import router as auth_router
 from app.api.routers.chat import router as chat_router
@@ -182,6 +183,7 @@ app.include_router(public_router, prefix="/api/v1")
 app.include_router(recovery_router, prefix="/api/v1/auth")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(account_router, prefix="/api/v1")
+app.include_router(activation_router, prefix="/api/v1")
 app.include_router(legacy_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")

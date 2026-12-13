@@ -12,6 +12,7 @@ celery_app = Celery(
         "app.workers.embedding_tasks",
         "app.workers.hosted_tasks",
         "app.workers.usage_tasks",
+        "app.workers.activation_tasks",
     ],
 )
 
@@ -22,6 +23,11 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     beat_schedule={
+        "send-activation-emails": {
+            "task": "app.workers.activation_tasks.send_pending_activation_emails",
+            "schedule": 60,
+            "options": {"expires": 60},
+        },
         "expire-visitor-questions": {
             "task": "app.workers.hosted_tasks.expire_visitor_questions",
             "schedule": 900,
