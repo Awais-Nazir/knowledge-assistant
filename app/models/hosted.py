@@ -64,7 +64,8 @@ class VisitorLead(UUIDMixin, Base):
     __table_args__ = (
         UniqueConstraint("bot_id", "session_hash", name="uq_lead_bot_session"),
         CheckConstraint(
-            "source_channel IS NULL OR source_channel IN ('hosted', 'widget')",
+            "source_channel IS NULL OR "
+            "source_channel IN ('hosted', 'widget', 'whatsapp')",
             name="ck_lead_source_channel",
         ),
         Index("ix_leads_bot_created", "bot_id", "created_at"),

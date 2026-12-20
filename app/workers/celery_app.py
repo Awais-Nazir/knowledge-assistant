@@ -11,6 +11,7 @@ celery_app = Celery(
     include=[
         "app.workers.embedding_tasks",
         "app.workers.hosted_tasks",
+        "app.workers.whatsapp_tasks",
         "app.workers.usage_tasks",
         "app.workers.owned_auth_tasks",
         "app.workers.activation_tasks",
@@ -46,6 +47,14 @@ celery_app.conf.update(
         },
     },
 )
+
+
+if settings.WHATSAPP_APP_SECRET.get_secret_value():
+    celery_app.conf.beat_schedule["whatsapp-inbox"] = {
+        "task": "app.workers.whatsapp_tasks.process_inbox",
+        "schedule": 3,
+        "options": {"expires": 3},
+    }
 
 
 @task_failure.connect

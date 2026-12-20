@@ -160,6 +160,10 @@ class LeadInput(VisitorSession):
 @router.post("/hosted/leads", status_code=201)
 async def capture_lead(data: LeadInput, request: Request, db: DB):
     target = await visitor(data, request, db)
+    return await save_lead(data, target, db)
+
+
+async def save_lead(data: LeadInput, target, db: DB):
     await db.refresh(target.bot, with_for_update=True)
     if not target.bot.lead_capture_enabled:
         raise AppException("Callback requests are unavailable.", 404)
@@ -171,7 +175,9 @@ async def capture_lead(data: LeadInput, request: Request, db: DB):
     values = {
         "id": uuid.uuid4(),
         "bot_id": target.bot.id,
-        "source_channel": "widget" if target.widget_origin else "hosted",
+        "source_channel": "whatsapp"
+        if target.surface == "whatsapp"
+        else ("widget" if target.widget_origin else "hosted"),
         "source_origin": target.widget_origin,
         "session_hash": hashlib.sha256(data.session.encode()).hexdigest(),
         "name": data.name,

@@ -214,6 +214,163 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(published.status_code, 200, published.text)
         return published.json()["hosted_slug"]
 
+    async def test_whatsapp_receptionist(self):
+        import hashlib
+        import hmac
+        import time
+
+        from pydantic import SecretStr
+
+        from app.services.whatsapp import READY
+        from app.workers import whatsapp_tasks as tasks
+
+        await self.publish()
+        owner_path = "/api/v1/bot/whatsapp"
+        hook = "/api/v1/webhooks/whatsapp"
+        phone = "1234567890"
+        workspace = (await self.http.get(owner_path)).json()["workspace"]
+        config = {phone: {"bot": workspace, "token": "dummy-token"}}
+        self.enterContext(
+            patch.multiple(
+                settings,
+                WHATSAPP_APP_SECRET=SecretStr("local-test"),
+                WHATSAPP_VERIFY_TOKEN=SecretStr("challenge-token"),
+                WHATSAPP_NUMBERS=SecretStr(json.dumps(config)),
+            )
+        )
+        self.enterContext(
+            patch(
+                "app.api.routers.whatsapp.display_number", return_value="+923001111111"
+            )
+        )
+        self.enterContext(patch.object(tasks, "AsyncSessionLocal", self.sessions))
+        send = self.enterContext(patch.object(tasks, "send"))
+        check = await self.http.get(
+            hook,
+            params={
+                "hub.mode": "subscribe",
+                "hub.verify_token": "challenge-token",
+                "hub.challenge": "103",
+            },
+        )
+        self.assertEqual(check.text, "103")
+        self.assertEqual((await self.http.post(hook, json={})).status_code, 403)
+        enabled = {"enabled": True}
+        other = await self.http.put(
+            owner_path, json=enabled, headers={"test-role": "other"}
+        )
+        self.assertEqual(other.status_code, 409)
+        connected = await self.http.put(owner_path, json=enabled)
+        self.assertTrue(connected.json()["linked"], connected.text)
+        self.assertNotIn("dummy-token", connected.text)
+        await self.http.put(
+            "/api/v1/business/follow-up",
+            json={"capture_leads": True, "show_contacts": False},
+        )
+        start = datetime.now(UTC) + timedelta(days=2)
+        schedule = "/api/v1/bot/appointments"
+        offered = await self.http.post(
+            schedule, json={"starts_at": start.isoformat(), "count": 1}
+        )
+        self.assertEqual(offered.status_code, 201)
+        redis = await self.enterAsyncContext(
+            Redis.from_url(TEST_REDIS, decode_responses=True)
+        )
+
+        async def chat(text, duplicate=False, expect=True, retry=False):
+            body = json.dumps(
+                {
+                    "object": "whatsapp_business_account",
+                    "entry": [
+                        {
+                            "changes": [
+                                {
+                                    "field": "messages",
+                                    "value": {
+                                        "metadata": {"phone_number_id": phone},
+                                        "messages": [
+                                            {
+                                                "type": "text",
+                                                "from": "923001234567",
+                                                "id": str(uuid4()),
+                                                "timestamp": str(int(time.time())),
+                                                "text": {"body": text},
+                                            }
+                                        ],
+                                    },
+                                }
+                            ]
+                        }
+                    ],
+                }
+            ).encode()
+            headers = {
+                "x-hub-signature-256": "sha256="
+                + hmac.new(b"local-test", body, hashlib.sha256).hexdigest()
+            }
+            before = send.await_count
+            for _ in range(2 if duplicate else 1):
+                response = await self.http.post(hook, content=body, headers=headers)
+                self.assertEqual(response.status_code, 200)
+            for key in await redis.zrange(READY, 0, -1):
+                await tasks.process_chat(redis, key)
+                if retry:
+                    await tasks.process_chat(redis, key)
+            self.assertEqual(send.await_count, before + int(expect) + int(retry), text)
+            self.assertEqual(await redis.zcard(READY), 0)
+            return send.await_args.args[-1]
+
+        self.assertIn("Test clinic", await chat("Hello", True))
+        self.assertIn("9 AM", await chat("When do you open?"))
+
+        async def translated(prompt, system, **kwargs):
+            question = json.loads(prompt)["question"]
+            if question.startswith("آپ"):
+                self.assertIn("Use Urdu script", system)
+                answer = "کلینک صبح نو بجے کھلتا ہے۔"
+            else:
+                self.assertIn("Roman Urdu", system)
+                answer = "Clinic subah 9 bajay khulta hai."
+            yield json.dumps(
+                {
+                    "status": "answered",
+                    "answer": answer + " [Source 1]",
+                    "evidence": [{"source": 1, "quote": "The clinic opens at 9 AM."}],
+                }
+            )
+
+        self.model.return_value.generate.side_effect = translated
+        self.assertIn("صبح نو", await chat("آپ کب کھلتے ہیں؟"))
+        self.assertIn("subah 9", await chat("Aap kab khultay hain?"))
+        self.assertIn("نام", await chat("مجھے کال کریں"))
+        self.assertIn("ہاں", await chat("احمد"))
+        await chat("نہیں")
+        self.assertFalse((await self.http.get("/api/v1/bot/leads")).json())
+        self.assertIn("naam", await chat("Mujhe call karein"))
+        self.assertIn("HAAN", await chat("Ahmed"))
+        self.assertIn("save ho gayi", await chat("haan", True))
+        leads = (await self.http.get("/api/v1/bot/leads")).json()
+        self.assertEqual(len(leads), 1)
+        self.assertEqual(leads[0]["source_channel"], "whatsapp")
+        self.assertEqual(leads[0]["phone"], "+923001234567")
+        self.assertIn("وقت", await chat("ملاقات کا وقت لینا ہے"))
+        self.assertIn("نام", await chat("۱"))
+        await chat("علی")
+        self.assertIn("دوبارہ", await chat("bad-email"))
+        await chat("ali@example.com")
+        self.assertIn("ہاں", await chat("مشاورت"))
+        self.assertIsNone((await self.http.get(schedule)).json()[0]["email"])
+        self.assertIn("تصدیق ہو گئی", await chat("ہاں", True))
+        slot = (await self.http.get(schedule)).json()[0]
+        self.assertEqual(slot["channel"], "whatsapp")
+        self.assertEqual(slot["email"], "ali@example.com")
+        send.side_effect = [TimeoutError(), None]
+        before = self.rank.await_count
+        await chat("Clinic kab khulta hai?", retry=True)
+        self.assertEqual(self.rank.await_count, before + 1)
+        await self.http.put(owner_path, json={"enabled": False})
+        await chat("hello", expect=False)
+
     async def test_appointment_race_and_isolation(self):
         slug = await self.publish()
         path = "/api/v1/bot/appointments"

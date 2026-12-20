@@ -132,15 +132,20 @@ class HostedTarget:
     preview: bool
     alert_email: str
     widget_origin: str | None = None
+    whatsapp: bool = False
 
     @property
     def surface(self) -> str:
         if self.preview:
             return "hosted_preview"
+        if self.whatsapp:
+            return "whatsapp"
         return "widget_chat" if self.widget_origin else "hosted_chat"
 
     def session_key(self, token: str) -> str:
         namespace = "preview" if self.preview else self.bot.hosted_slug
+        if self.whatsapp:
+            namespace = f"whatsapp/{namespace}/{self.bot.whatsapp_revision}"
         if self.widget_origin:
             namespace = f"widget/{self.widget_origin}/{self.bot.widget_revision}"
         elif not self.preview and self.bot.hosted_session_revision:

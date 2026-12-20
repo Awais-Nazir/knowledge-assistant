@@ -32,6 +32,8 @@ class Bot(UUIDMixin, TimestampMixin, Base):
     public_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), server_default=text("gen_random_uuid()")
     )
+    whatsapp_revision: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    whatsapp_phone_id: Mapped[str | None] = mapped_column(String(32), unique=True)
     hosted_slug: Mapped[str | None] = mapped_column(String(128))
     hosted_session_revision: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True)

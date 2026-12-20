@@ -29,6 +29,7 @@ from app.api.routers.owned_preview import router as owned_preview_router
 from app.api.routers.public import router as public_router
 from app.api.routers.recovery import router as recovery_router
 from app.api.routers.usage import router as usage_router
+from app.api.routers.whatsapp import router as whatsapp_router
 from app.api.routers.widget import owner_router as widget_owner_router
 from app.api.routers.widget import router as widget_router
 from app.core.config import settings
@@ -220,6 +221,7 @@ app.include_router(documents_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
 app.include_router(usage_router, prefix="/api/v1")
 app.include_router(hosted_router, prefix="/api/v1")
+app.include_router(whatsapp_router, prefix="/api/v1")
 app.include_router(appointments_router, prefix="/api/v1")
 app.include_router(bot_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")

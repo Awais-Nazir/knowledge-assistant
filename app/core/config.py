@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "gpt-6-luna"
     RERANKER_PROVIDER: str = "flashrank"
     HOSTED_MIN_DENSE_SIMILARITY: float | None = Field(default=None, ge=0, le=1)
+    WHATSAPP_APP_SECRET: SecretStr = SecretStr("")
+    WHATSAPP_VERIFY_TOKEN: SecretStr = SecretStr("")
+    WHATSAPP_NUMBERS: SecretStr = SecretStr("{}")
+    WHATSAPP_GRAPH_VERSION: str = Field(default="v25.0", pattern=r"^v\d+\.\d+$")
     HOSTED_BOT_HOURLY_LIMIT: int = Field(default=25, ge=1)
     ENABLE_LIVE_PUBLIC_DEMO: bool = False
     AI_MONTHLY_BUDGET_USD: Decimal = Field(default=Decimal("95"), gt=0)

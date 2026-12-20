@@ -4,6 +4,7 @@ import re
 import secrets
 import uuid
 from contextlib import aclosing
+from dataclasses import replace
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -370,6 +371,8 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                 )
             else:
                 current = await public_target(db, target.bot.hosted_slug, verify=False)
+            if target.whatsapp:
+                current = replace(current, whatsapp=True)
             if current.session_key(data.session) != key:
                 raise session_expired()
             if answer.status == "answered":
