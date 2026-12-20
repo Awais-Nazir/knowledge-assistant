@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Folio Workspace Prototype</title>
+  <style>
+    :root {
+      --paper:#faf9f6; --surface:#fffefa; --sidebar:#f4f3ef; --ink:#222421;
+      --muted:#62665f; --line:#dedfd6; --accent:#314dd5; --accent-dark:#2338a9;
+      --accent-soft:#eef0ff; --track:#e9eae4; --green:#246147; --green-soft:#e9f4eb;
+      --amber:#775018; --amber-soft:#fcf1dc; --danger:#9e3530; --danger-soft:#fbeae8;
+      --serif:Georgia,'Times New Roman',serif; --sans:system-ui,-apple-system,'Segoe UI',sans-serif;
+      --mono:ui-monospace,Consolas,monospace; --radius:12px; --space:24px;
+    }
+    *,*::before,*::after { box-sizing:border-box }
+    body { margin:0; font:15px/1.5 var(--sans); background:var(--paper); color:var(--ink) }
+    [hidden] { display:none !important }
+    h1,h2,h3,p { margin:0 }
+    h1,h2,h3 { line-height:1.16 }
+    h1 { font:normal clamp(36px,5vw,61px)/1.03 var(--serif); letter-spacing:-.062em }
+    h2 { font-size:19px; letter-spacing:-.025em }
+    h3 { font-size:15px }
+    button,input,select,textarea { font:inherit }
+    button { cursor:pointer }
+    button:disabled { cursor:not-allowed; opacity:.55 }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+    p,code,td,dd { overflow-wrap:anywhere }
+    ul { padding-left:20px; margin:0 }
+    li+li { margin-top:6px }
+    .small { font-size:13px; line-height:1.48 }
+    .muted { color:var(--muted) }
+    .eyebrow { font:600 11px/1.2 var(--mono); letter-spacing:.09em; text-transform:uppercase; color:var(--muted) }
+    .stack { display:grid; gap:15px }
+    .row { display:flex; flex-wrap:wrap; align-items:center; gap:9px }
+    .between { justify-content:space-between }
+    .nowrap { flex-wrap:nowrap }
+    .right { text-align:right }
+    .grow { min-width:0; flex:1 }
+    .shell { display:grid; grid-template-columns:224px minmax(0,1fr); min-height:100vh }
+    .rail { background:var(--sidebar); border-right:1px solid var(--line); padding:24px 16px; position:sticky; top:0; height:100dvh; display:flex; flex-direction:column; gap:24px }
+    .brand { border:0; background:none; color:var(--ink); padding:0; width:fit-content; display:inline-flex; align-items:center; gap:9px; font:bold 32px/.95 var(--serif); letter-spacing:-2px }
+    .mark { display:inline-block; width:26px; height:25px; position:relative; flex:none; color:var(--accent) }
+    .mark i,.mark::before,.mark::after { content:''; position:absolute; width:10px; height:21px; top:2px; border-radius:1px; background:currentColor }
+    .mark::before { left:2px; opacity:.5; transform:rotate(-23deg) }
+    .mark i { left:8px; opacity:.72; transform:rotate(-12deg) }
+    .mark::after { left:14px }
+    .workspace { text-align:left; border:1px solid var(--line); background:var(--surface); color:var(--ink); border-radius:9px; padding:9px; display:flex; gap:9px; align-items:center; width:100% }
+    .workspace strong,.nav-item { font-size:14px }
+    .avatar { flex:none; width:33px; height:33px; display:grid; place-items:center; border-radius:8px; background:#e8e4d5; color:#4a422d; font:700 17px var(--serif) }
+    .rail nav { display:grid; gap:4px }
+    .rail .eyebrow { margin:1px 8px 6px }
+    .nav-item { display:flex; gap:9px; align-items:center; width:100%; padding:8px; border:1px solid transparent; text-align:left; border-radius:7px; background:transparent; color:var(--muted); min-height:42px }
+    .nav-item:hover,.workspace:hover { background:#ebeae5; color:var(--ink) }
+    .nav-item[aria-current=page] { background:var(--accent-soft); color:var(--accent-dark); font-weight:670 }
+    .nav-icon { font:16px/1 var(--sans); width:19px; text-align:center; flex:none }
+    .rail-foot { display:grid; gap:9px; margin-top:auto; padding-top:10px; border-top:1px solid var(--line) }
+    .top { min-height:64px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:10px clamp(18px,4vw,46px) }
+    .top-breadcrumb { color:var(--muted); font-size:13px }
+    .top-breadcrumb strong { color:var(--ink) }
+    .top .mobile-menu { display:none }
+    .content { max-width:1440px; padding:36px clamp(18px,4vw,48px) 50px; margin:0 auto }
+    .heading { margin-bottom:24px; align-items:end; gap:14px }
+    .heading h1 { margin:7px 0 }
+    .heading p { max-width:58ch; color:var(--muted) }
+    .btn { border:1px solid var(--line); color:var(--ink); background:var(--surface); border-radius:7px; min-height:40px; padding:8px 13px; display:inline-flex; align-items:center; justify-content:center; gap:7px; font-size:14px; font-weight:630; text-decoration:none; text-align:center }
+    .btn:hover { border-color:#aeb1a6; background:#f3f3ed }
+    .btn.primary { background:var(--accent); color:white; border-color:var(--accent) }
+    .btn.primary:hover { background:var(--accent-dark) }
+    .btn.quiet { border-color:transparent; color:var(--accent-dark); background:transparent }
+    .btn.danger { color:var(--danger) }
+    .btn.tiny { font-size:13px; min-height:35px; padding:5px 9px }
+    .badge { display:inline-flex; align-items:center; gap:6px; background:#efefe8; color:#50554c; border-radius:999px; padding:3px 8px; font-size:12px; font-weight:650; line-height:1.4; width:fit-content }
+    .badge::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none }
+    .badge.green { background:var(--green-soft); color:var(--green) }
+    .badge.blue { background:var(--accent-soft); color:var(--accent-dark) }
+    .badge.amber { background:var(--amber-soft); color:var(--amber) }
+    .badge.red { background:var(--danger-soft); color:var(--danger) }
+    .badge.plain::before { display:none }
+    .grid { display:grid; grid-template-columns:minmax(0,1.02fr) minmax(0,1fr); gap:var(--space); align-items:start }
+    .grid.equal { grid-template-columns:repeat(2,minmax(0,1fr)) }
+    .grid.three { grid-template-columns:repeat(3,minmax(0,1fr)) }
+    .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); min-width:0 }
+    .pad { padding:21px }
+    .card-head { display:flex; align-items:center; justify-content:space-between; gap:9px; flex-wrap:wrap; margin-bottom:16px }
+    .hero-card { min-height:264px; display:grid; align-content:space-between; gap:12px }
+    .metric { font:normal 60px/.95 var(--serif); letter-spacing:-.075em; font-variant-numeric:lining-nums tabular-nums; white-space:nowrap }
+    .metric small { font:normal 28px var(--serif); color:var(--muted); letter-spacing:-.035em }
+    .meter { height:8px; width:100%; background:var(--track); border:0; border-radius:999px; overflow:hidden; accent-color:var(--accent) }
+    .meter::-webkit-progress-bar { background:var(--track) }
+    .meter::-webkit-progress-value { background:var(--accent); border-radius:999px }
+    .meter::-moz-progress-bar { background:var(--accent); border-radius:999px }
+    .meter.warn::-webkit-progress-value { background:#ae7526 }
+    .meter.full::-webkit-progress-value { background:var(--danger) }
+    .split-data { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; border-top:1px solid var(--line); padding-top:12px; margin:0 }
+    .split-data dt { font-size:12px; color:var(--muted) }
+    .split-data dd { font-weight:680; margin:1px 0 0; font-variant-numeric:tabular-nums }
+    details { border-top:1px solid var(--line); padding-top:10px }
+    summary { cursor:pointer; color:var(--accent-dark); width:fit-content; font-weight:620 }
+    details>*+* { margin-top:9px }
+    .visual { position:relative; min-height:264px; overflow:hidden; isolation:isolate; border:1px solid #d5d9ee; border-radius:var(--radius); background:#eff0fb radial-gradient(#c5cbe3 1px,transparent 1px) 0 0 / 14px 14px; display:grid; place-items:center; padding:19px 18% 22px 8% }
+    .visual>.paper { background:var(--surface); width:100%; min-height:181px; border:1px solid #cad0e4; border-radius:10px; box-shadow:0 7px 24px #1c2e5c16; transform:rotate(-3deg) }
+    .browser-head { border-bottom:1px solid var(--line); padding:8px 11px; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted) }
+    .browser-head i { width:6px; height:6px; border-radius:50%; background:#aeb8d9; display:block; flex:none }
+    .browser-head span { margin-left:6px; overflow-wrap:anywhere }
+    .paper-content { padding:13px 16px; max-width:79% }
+    .paper-content strong { display:block; font:normal clamp(20px,2.6vw,32px)/1 var(--serif); letter-spacing:-.045em; margin-top:5px }
+    .paper-lines { display:grid; gap:6px; margin-top:12px }
+    .paper-lines i { display:block; width:75%; height:4px; background:#e8e7e0; border-radius:4px }
+    .paper-lines i:last-child { width:57% }
+    .mock-chat { position:absolute; right:6%; bottom:10%; width:min(47%,235px); background:var(--surface); border:1px solid #d7dbed; border-radius:10px; box-shadow:0 7px 23px #1b2f611c; overflow:hidden }
+    .mock-chat header { background:#263797; color:white; padding:8px 10px; font-size:12px; font-weight:650 }
+    .mock-chat p { font-size:12px; margin:9px; background:#f0f1f9; padding:8px 9px; border-radius:7px }
+    .mock-chat footer { font-size:10px; color:var(--muted); margin:0 9px 8px; text-align:center }
+    .section { margin-top:var(--space) }
+    .list { display:grid }
+    .list-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:11px 0; border-bottom:1px solid var(--line) }
+    .list-row:first-child { padding-top:0 }
+    .list-row:last-child { border-bottom:0; padding-bottom:0 }
+    .list-label { display:flex; gap:10px; align-items:center; min-width:0 }
+    .list-label>div { min-width:0; overflow-wrap:anywhere }
+    .file-icon { display:grid; place-items:center; width:34px; height:40px; flex:none; background:#eef0ff; color:#2a3eaa; font:650 10px var(--mono); border-radius:6px }
+    .callout { background:#f1f2fa; border:1px solid #dddff1; color:#353d69; border-radius:8px; padding:10px 12px; font-size:13px; line-height:1.5 }
+    .callout.amber { background:var(--amber-soft); border-color:#efdcbc; color:var(--amber) }
+    .callout.green { background:var(--green-soft); border-color:#d3e5d6; color:var(--green) }
+    .callout.red { background:var(--danger-soft); border-color:#efcfca; color:var(--danger) }
+    .view-tabs { display:flex; gap:4px; flex-wrap:wrap; padding:4px; border:1px solid var(--line); background:#efefe8; border-radius:9px; width:fit-content; margin-bottom:16px }
+    .view-tabs button { min-height:36px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--muted); padding:5px 11px; font-weight:630 }
+    .view-tabs button[aria-pressed=true] { background:var(--surface); border-color:var(--line); color:var(--ink) }
+    .field { display:grid; gap:5px; min-width:0; font-weight:630; font-size:14px }
+    .field input:not([type=checkbox]),.field select,.field textarea { display:block; width:100%; border:1px solid #caccbf; min-height:41px; border-radius:7px; padding:8px 10px; background:white; color:var(--ink); font-weight:400 }
+    .field input[type=file] { max-width:100% }
+    .field input[type=color] { width:46px; padding:4px; cursor:pointer }
+    .check { display:flex; align-items:flex-start; gap:9px; font-size:14px; padding:7px 0 }
+    .check input { margin:3px 0 0; width:16px; height:16px; accent-color:var(--accent); flex:none }
+    .code { background:#f3f3ef; border:1px solid var(--line); border-radius:7px; padding:10px; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.55 var(--mono); margin:0 }
+    .chat-card { border:1px solid var(--line); background:white; border-radius:var(--radius); overflow:hidden }
+    .chat-top { padding:13px 15px; background:var(--chat-accent,#263797); color:white }
+    .chat-top .small { opacity:.92 }
+    .chat-messages { padding:14px; display:grid; gap:12px; max-height:352px; overflow:auto; overscroll-behavior:contain; min-height:135px; align-content:start }
+    .bubble { max-width:min(95%,62ch); width:fit-content; border-radius:9px; background:#f0f1f6; padding:9px 10px; font-size:14px }
+    .bubble.mine { margin-left:auto; background:var(--accent-soft); color:#263782 }
+    .bubble strong { display:block; font-size:12px; margin-bottom:2px }
+    .cite { margin-top:6px; font-size:12px }
+    .cite summary { font-size:12px }
+    .chat-controls { padding:11px 13px; border-top:1px solid var(--line); display:grid; gap:8px }
+    .chat-controls form { display:flex; gap:6px; align-items:flex-end }
+    .chat-controls textarea { min-height:44px; max-height:132px; resize:vertical }
+    .chat-controls .btn { min-height:44px }
+    .prompt-list { display:flex; flex-wrap:wrap; gap:6px }
+    .prompt-list .btn { font-weight:540 }
+    .chat-aside { background:#f4f3ef; border:1px solid var(--line); border-radius:9px; padding:12px }
+    .preview-aside { position:sticky; top:17px }
+    .table-wrap { overflow-x:auto }
+    table { border-collapse:collapse; width:100%; text-align:left; font-size:14px }
+    th,td { padding:9px; border-bottom:1px solid var(--line); vertical-align:top }
+    td:first-child,th:first-child { padding-left:0 }
+    tbody tr:last-child td { border-bottom:0 }
+    th { color:var(--muted); font-size:13px }
+    .plain-list { list-style:none; padding:0 }
+    .payment { min-width:0 }
+    .visitor-shell { max-width:540px; margin:24px auto; padding:0 16px 24px }
+    .visitor-shell h1 { font-size:42px }
+    .visitor-shell .chat-card { margin-top:18px }
+    .customer-site { min-height:calc(100dvh - 64px); background:#f4f0e7; color:#34392e }
+    .cafe-wrap { max-width:1160px; margin:auto; padding:32px clamp(18px,6vw,64px) 130px }
+    .cafe-brand { padding:5px 0 22px; border-bottom:1px solid #d7d3c8; font:normal 24px var(--serif) }
+    .cafe-hero { display:grid; align-items:center; grid-template-columns:1fr .8fr; gap:32px; padding:66px 0 42px }
+    .cafe-hero h1 { max-width:10ch; margin:10px 0 14px; font-size:clamp(46px,6vw,83px) }
+    .cafe-hero p { max-width:41ch; color:#57594d }
+    .cafe-art { min-height:240px; border-radius:16px; display:grid; place-items:center; background:#e3dfd0 radial-gradient(#bdb9a8 .75px,transparent .75px) 0 0/11px 11px }
+    .cafe-cup { width:142px; aspect-ratio:1; border:12px solid #eeece2; border-radius:50%; background:radial-gradient(ellipse at 45% 38%,#eccb93 0%,#d8a978 24%,#805236 70%); box-shadow:0 0 0 15px #c8c2ab,0 10px 24px 15px #44331b25; position:relative }
+    .cafe-cup::after { content:''; width:36px; height:30px; border:7px solid #eeece2; border-left:0; border-radius:0 55% 55% 0; position:absolute; left:calc(100% + 7px); top:43px }
+    .cafe-hours { border-top:1px solid #d7d3c8; padding:18px 0 }
+    .customer-widget { position:fixed; right:20px; bottom:20px; z-index:2; width:min(400px,calc(100vw - 40px)); display:grid; justify-items:end; gap:9px }
+    .customer-widget .chat-card { width:100%; box-shadow:0 10px 34px #22263b29 }
+    .customer-widget .chat-messages { max-height:min(265px,32dvh); min-height:min(120px,19dvh) }
+    body:has(.customer-widget) .toast { right:auto; left:17px }
+    dialog { width:min(525px,calc(100% - 26px)); max-height:calc(100dvh - 26px); color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:13px; padding:23px }
+    dialog::backdrop { background:#2426387a }
+    .toast { position:fixed; right:17px; bottom:17px; z-index:5; width:min(360px,calc(100% - 34px)); padding:13px 15px; background:#202630; color:white; border-radius:9px; box-shadow:0 6px 24px #272b4540 }
+    .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0 }
+    .skip { position:fixed; left:10px; top:10px; z-index:8; background:white; color:var(--accent); padding:10px; transform:translateY(-150%); text-decoration:none }
+    .skip:focus { transform:none }
+    @media(max-width:1020px) { :root { --space:17px } .shell { grid-template-columns:198px minmax(0,1fr) } .pad { padding:16px } }
+    @media(max-width:800px) {
+      .shell { display:block }
+      .rail { position:static; height:auto; display:none; border-right:0; border-bottom:1px solid var(--line); padding:14px 18px; gap:10px }
+      .rail.open { display:grid }
+      .rail>.brand { display:none }
+      .rail nav { grid-template-columns:repeat(2,minmax(0,1fr)) }
+      .rail nav .eyebrow { grid-column:1/-1 }
+      .rail-foot { display:flex; flex-wrap:wrap }
+      .rail-foot .nav-item { width:auto }
+      .workspace { width:fit-content }
+      .top .mobile-menu { display:inline-flex }
+      .top { min-height:56px }
+      .content { padding-top:24px }
+    }
+    @media(max-width:590px) {
+      .grid,.grid.equal,.grid.three { grid-template-columns:1fr }
+      .preview-aside { position:static }
+      .heading { align-items:flex-start }
+      .split-data dt { min-height:34px }
+      .btn { min-height:44px }
+      .btn.tiny { min-height:38px }
+      .field input:not([type=checkbox]),.field select,.field textarea { font-size:16px }
+      .visual,.hero-card { min-height:230px }
+      .visual>.paper { min-height:154px }
+      .cafe-hero { grid-template-columns:1fr; gap:22px; padding:32px 0 }
+      .cafe-art { min-height:185px }
+      .cafe-cup { transform:scale(.78) }
+      .customer-widget { right:12px; bottom:12px; width:calc(100vw - 24px) }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div id="app"></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>This local prototype needs JavaScript enabled to display the interactive Folio workspace.</noscript>
+  <script>
+  'use strict';
+  // The prototype makes no network requests. Sample and interaction state live in this tab only.
+  const limits = { messages: 50, uploads: 3, pages: 10, bytes: 10_000_000, question: 500 };
+  const app = document.querySelector('#app');
+  const modal = document.querySelector('#dialog');
+  const toast = document.querySelector('#toast');
+  const mark = '<span class="mark" aria-hidden="true"><i></i></span>';
+  const cafe = 'Juniper Café';
+  const documentExamples = [
+    { id: 1, name: 'Menu and ingredients.pdf', pages: 3, size: '0.4 MB', published: true, excerpt: 'Oat milk is available in espresso drinks for an additional Rs 100. Decaf is available at no extra charge.' },
+    { id: 2, name: 'Hours and visiting.pdf', pages: 2, size: '0.2 MB', published: true, excerpt: 'The café is open Monday to Friday, 8 am–6 pm, and Saturday and Sunday, 9 am–5 pm.' },
+    { id: 3, name: 'Staff handbook.pdf', pages: 2, size: '0.3 MB', published: false, excerpt: 'The opening team receives the delivery at 7:30 am. The shift lead checks the delivery against the stock sheet.' }
+  ];
+  const answerExamples = [
+    { id: 1, pattern: /oat|milk|dairy|extra|decaf/i, answer: 'Juniper offers oat milk for an extra Rs 100. Decaf is available at no extra charge.', topic: 'Milk alternatives' },
+    { id: 2, pattern: /hour|sunday|saturday|open|clos|weekend/i, answer: 'We’re open 8 am–6 pm on weekdays and 9 am–5 pm on weekends.', topic: 'Opening hours' },
+    { id: 3, pattern: /delivery|staff|stock/i, answer: 'The opening team receives deliveries at 7:30 am. The shift lead checks the stock sheet.', topic: 'Staff operations' }
+  ];
+  const seedQuestions = [
+    ['Do you offer oat milk?', 'Milk alternatives', true],
+    ['Is there somewhere to park?', 'Parking', false],
+    ['What time do you open on Sunday?', 'Opening hours', true],
+    ['Can I get a flat white with oat milk?', 'Milk alternatives', true],
+    ['Do you have customer parking?', 'Parking', false],
+    ['Is oat milk extra?', 'Milk alternatives', true],
+    ['When do you close on weekdays?', 'Opening hours', true],
+    ['Do you have a parking lot?', 'Parking', false],
+    ['Can I swap dairy milk for oat milk?', 'Milk alternatives', true]
+  ].map(([text, topic, answered], index) => ({ id: index + 1, text, topic, answered, daysAgo: Math.floor(index / 3) }));
+  const routes = {
+    overview: ['Overview', '◫'], widget: ['Website widget', '◈'], documents: ['Documents', '▤'],
+    private: ['Private chat', '◌'], questions: ['Visitor questions', '≡'], plans: ['Plans & billing', '◇']
+  };
+  const sitePlatforms = {
+    wordpress: ['WordPress', 'Ask the site administrator to place the snippet in the site-wide footer using their approved code plugin or theme setup.'],
+    webflow: ['Webflow', 'Open Site settings → Custom code → Footer code. Paste the snippet, save, and publish the site.'],
+    wix: ['Wix', 'On a published site with a connected domain, open Settings → Custom Code. Add the snippet at Body end.'],
+    squarespace: ['Squarespace', 'On a plan with code injection, paste the snippet into the Footer field. A site button to the hosted chat link also works.'],
+    shopify: ['Shopify', 'Ask your store’s theme admin to install the snippet through an approved theme workflow. A Folio app embed is a possible later integration.'],
+    other: ['Other website', 'Have your site administrator place the snippet in the shared footer before the closing body tag.']
+  };
+  const state = {
+    page: 'overview', mobile: false, counts: { public: 24, preview: 4, private: 6 }, uploads: 1,
+    documents: documentExamples.map(doc => ({ ...doc })), questions: [...seedQuestions], nextDoc: 4, nextQuestion: 10,
+    domain: 'junipercafe.example', platform: 'wordpress', siteChecked: false, embed: false, hosted: false,
+    emailVerified: true, timezone: 'Asia/Karachi', accent: '#263797', greeting: 'Hi! Ask me about the menu or visiting Juniper.',
+    installTab: 'embed', insights: false, questionFilter: 'all', visitorKind: 'hosted', visitorOpen: false, lastPublicActivity: 0,
+    chats: { private: [], preview: [], public: [] }
+  };
+
+  const esc = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  const used = () => Object.values(state.counts).reduce((sum, value) => sum + value, 0);
+  const stored = () => state.documents.reduce((sum, doc) => sum + doc.pages, 0);
+  const published = () => state.documents.filter(doc => doc.published);
+  const now = () => new Intl.DateTimeFormat('en', { timeZone: state.timezone, hour: 'numeric', minute: '2-digit' }).format(new Date());
+  const active = () => state.embed || state.hosted;
+  const readyToPublish = () => state.emailVerified && published().length > 0;
+  const disabled = condition => condition ? ' disabled' : '';
+  const key = condition => condition ? ' checked' : '';
+  const goButton = (page, label, primary = false) => `<button class="btn${primary ? ' primary' : ''}" data-go="${page}">${label}</button>`;
+  const button = (action, label, variant = '', extra = '') => `<button type="button" class="btn ${variant}" data-action="${action}"${extra}>${label}</button>`;
+  const badge = (label, color = '') => `<span class="badge ${color}">${label}</span>`;
+  const widgetBadge = () => active() ? badge('Live', 'green') : badge(state.siteChecked ? 'Ready to publish' : 'Draft', 'amber');
+  const statusBadge = answered => answered ? badge('Answered', 'green') : badge('No source found', 'amber');
+  const demoSnippet = () => '<script async src="https://folio.example/embed.js"\n  data-widget="juniper-demo"><' + '/script>';
+  const hostedExample = 'https://folio.example/chat/juniper-cafe';
+  let toastTimer;
+
+  function showToast(message) {
+    toast.textContent = message;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
+  }
+
+  function heading(type, title, description, actions = '') {
+    return `<header class="heading row between"><div><div class="eyebrow">${type}</div><h1 tabindex="-1">${title}</h1><p>${description}</p></div>${actions ? `<div class="row">${actions}</div>` : ''}</header>`;
+  }
+
+  function rail() {
+    return `<aside id="workspace-nav" class="rail${state.mobile ? ' open' : ''}">
+      <button class="brand" data-go="overview" aria-label="Folio overview">${mark}Folio</button>
+      <button class="workspace" data-action="account"><span class="avatar">J</span><span class="grow"><strong>${cafe}</strong><br><span class="small muted">Free workspace</span></span><span aria-hidden="true">⌄</span></button>
+      <nav aria-label="Workspace"><div class="eyebrow">Workspace</div>${Object.entries(routes).map(([id, [label, icon]]) => `<button class="nav-item" data-go="${id}"${state.page === id ? ' aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</button>`).join('')}</nav>
+      <div class="rail-foot"><button class="nav-item" data-action="notes"><span class="nav-icon" aria-hidden="true">◎</span>Build notes</button><button class="nav-item" data-action="auth"><span class="nav-icon" aria-hidden="true">↪</span>Sign-in preview</button></div>
+    </aside>`;
+  }
+
+  function topbar() {
+    return `<div class="top"><div class="row">
+      <button class="btn tiny mobile-menu" data-action="menu" aria-controls="workspace-nav" aria-expanded="${state.mobile}">Menu</button>
+      <div class="top-breadcrumb">${cafe} <span aria-hidden="true">/</span> <strong>${routes[state.page][0]}</strong></div></div>
+      <div class="row">${badge('Interactive prototype', 'plain')}${button('demo', 'Demo controls', 'tiny')}</div>
+    </div>`;
+  }
+
+  function usage() {
+    const total = used();
+    const rate = Math.round(total * 100 / limits.messages);
+    const notice = total >= limits.messages ? 'Daily limit reached. The owner’s 100% email would be sent.' : total >= 40 ? '80% used. The owner’s usage email would be sent.' : '';
+    return `<section class="card pad hero-card" aria-label="Daily message usage">
+      <div class="row between"><h2>Messages today</h2>${badge('Free plan', 'blue plain')}</div>
+      <div class="row between"><div class="metric">${total}<small> / ${limits.messages}</small></div><strong>${rate}% used</strong></div>
+      <progress aria-label="Daily messages used" class="meter ${rate >= 100 ? 'full' : rate >= 80 ? 'warn' : ''}" value="${total}" max="${limits.messages}">${rate}%</progress>
+      <p class="small muted">Resets at midnight · ${esc(state.timezone)}</p>
+      <dl class="split-data"><div><dt>Visitor chats</dt><dd>${state.counts.public}</dd></div><div><dt>Widget preview</dt><dd>${state.counts.preview}</dd></div><div><dt>Private chat</dt><dd>${state.counts.private}</dd></div></dl>
+      ${notice ? `<p class="callout ${rate >= 100 ? 'red' : 'amber'}" role="status">${notice}</p>` : ''}
+    </section>`;
+  }
+
+  function sampleSite() {
+    return `<div class="visual" aria-label="Example café website with a Folio chat bubble" role="img"><div class="paper"><div class="browser-head"><i></i><i></i><i></i><span>${esc(state.domain || 'junipercafe.example')}</span></div>
+      <div class="paper-content"><div class="eyebrow">Coffee &amp; kitchen</div><strong>${cafe}</strong><div class="paper-lines" aria-hidden="true"><i></i><i></i></div></div></div>
+      <div class="mock-chat"><header>Ask ${cafe}</header><p>${esc(state.greeting)}</p><footer>Powered by Folio</footer></div></div>`;
+  }
+
+  function overview() {
+    return heading('Workspace overview', 'Your website assistant', 'Track today’s usage and manage what visitors can ask about.', goButton('widget', 'Set up widget →', true)) +
+      `<div class="grid">${usage()}${sampleSite()}</div>
+      <div class="grid equal section"><section class="card pad"><div class="card-head"><h2>Website widget</h2>${widgetBadge()}</div>
+        <div class="list"><div class="list-row"><div><strong>Published sources</strong><div class="small muted">Only files you select are available to visitors.</div></div><strong>${published().length}</strong></div>
+        <div class="list-row"><div><strong>Website bubble</strong><div class="small muted">${esc(state.domain || 'Add a website address')}</div></div>${badge(state.embed ? 'Live' : 'Off', state.embed ? 'green' : '')}</div>
+        <div class="list-row"><div><strong>Hosted chat link</strong><div class="small muted">An optional link for customers without an embed.</div></div>${badge(state.hosted ? 'Live' : 'Off', state.hosted ? 'green' : '')}</div></div></section>
+      <section class="card pad"><div class="card-head"><h2>Recent visitor questions</h2>${goButton('questions', 'View inbox')}</div>${questionRows(state.questions.slice(0, 3), false)}</section></div>`;
+  }
+
+  function chat(stage) {
+    const isPrivate = stage === 'private';
+    const isGuest = stage === 'public';
+    const available = isPrivate ? state.documents.length > 0 && state.emailVerified : stage === 'preview' ? published().length > 0 : state[state.visitorKind];
+    const closed = !available || used() >= limits.messages;
+    const inactiveReason = isGuest ? 'This chat is currently offline.' : isPrivate ? 'Add a ready document and verify your account to start.' : 'Select at least one ready document to preview the widget.';
+    const starter = isPrivate ? 'Ask a question about any document in your private library.' : state.greeting;
+    const prompts = isPrivate ? ['When does the staff delivery arrive?', 'What time do we open on Sunday?'] : ['Do you offer oat milk?', 'Is there customer parking?'];
+    return `<div class="chat-card" style="--chat-accent:${isPrivate ? '#263797' : state.accent}">
+      <div class="chat-top"><strong>${isPrivate ? 'Knowledge-base chat' : `Ask ${cafe}`}</strong><div class="small">${isPrivate ? 'Private to your workspace' : isGuest ? 'AI assistant' : 'Visitor experience preview'}</div></div>
+      <div class="chat-messages" role="log" aria-label="Chat messages"><div class="bubble">${esc(starter)}</div>${state.chats[stage].map(turn => `<div class="bubble mine">${esc(turn.question)}</div><div class="bubble"><strong>Folio</strong>${esc(turn.answer)}${turn.source ? `<details class="cite"><summary>${esc(turn.source.name)}</summary><p>${esc(turn.source.excerpt)}</p></details>` : ''}</div>`).join('')}</div>
+      <div class="chat-controls">${closed ? `<p class="callout ${used() >= limits.messages ? 'amber' : ''}" role="status">${!available ? inactiveReason : 'Unavailable today. Please try again after the daily reset.'}</p>` :
+      `<div class="prompt-list">${prompts.map((prompt, index) => button('prompt', esc(prompt), 'tiny', ` data-stage="${stage}" data-index="${index}"`)).join('')}</div>
+       <form data-form="chat" data-stage="${stage}"><label class="field grow"><span class="sr-only">Your question</span><textarea name="message" rows="1" maxlength="${limits.question}" placeholder="Ask a question…" required></textarea></label><button class="btn primary" type="submit">Send</button></form>`}
+      ${isPrivate ? '<p class="small muted">Free private chat history is kept for 30 days.</p>' : '<p class="small muted">This business can review recent questions. Please avoid sharing sensitive details. <strong>Powered by Folio</strong></p>'}</div>
+    </div>`;
+  }
+
+  function widget() {
+    const onEmbed = state.installTab === 'embed';
+    const detail = onEmbed ? `<div class="stack">
+      <form class="stack" data-form="site"><label class="field">Website address<input name="domain" value="${esc(state.domain)}" placeholder="www.example.com" required></label>
+      <label class="field">Website platform<select name="platform">${Object.entries(sitePlatforms).map(([id, [label]]) => `<option value="${id}"${state.platform === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+      <div><button class="btn" type="submit">Save website</button></div></form>
+      <p class="small muted">${sitePlatforms[state.platform][1]}</p>
+      <pre class="code"><code>${esc(demoSnippet())}</code></pre>
+      <div class="row">${button('copy-embed', 'Copy example code')}${button('copy-guide', 'Copy developer instructions')}</div>
+      <div class="row between">${button('check-site', 'Simulate install check', '', disabled(!state.domain))}${badge(state.siteChecked ? 'Install detected · demo' : 'Install not checked', state.siteChecked ? 'green' : 'amber')}</div>
+      <p class="small muted">The example snippet is inert. A real install would be checked on the approved site, with no DNS change in the normal flow.</p>
+      <div class="row">${button('toggle-embed', state.embed ? 'Pause website bubble' : 'Go live on website', state.embed ? '' : 'primary', disabled(!state.embed && !(readyToPublish() && state.siteChecked)))}${button('open-embed', 'Open visitor view', '', disabled(!state.embed))}</div>
+      </div>` : `<div class="stack">
+      <p>Give visitors a chat page they can open from a website button, WhatsApp, or email. It uses the same sources and daily message allowance.</p>
+      <pre class="code"><code>${hostedExample}</code></pre><p class="small muted">Example URL. Use the visitor view to try it inside this file.</p>
+      <div class="row">${button('toggle-hosted', state.hosted ? 'Disable hosted link' : 'Enable hosted link', state.hosted ? '' : 'primary', disabled(!state.hosted && !readyToPublish()))}${button('copy-hosted', 'Copy example link')}${button('open-hosted', 'Open visitor view', '', disabled(!state.hosted))}</div></div>`;
+    return heading('Publish', 'Website widget', 'Choose what visitors can learn, try the chat, and publish it when ready.', widgetBadge()) +
+      `<div class="grid"><div class="stack">
+      <section class="card pad"><div class="card-head"><h2>Published sources</h2>${badge(`${published().length} selected`, 'blue plain')}</div><p class="small muted">Visitors may see excerpts from these files. Select material you’re comfortable making public.</p>
+      <div class="section">${state.documents.length ? state.documents.map(doc => `<label class="check"><input type="checkbox" data-source="${doc.id}"${key(doc.published)}><span><strong>${esc(doc.name)}</strong><br><span class="small muted">${doc.pages} pages · Ready</span></span></label>`).join('') : '<p class="muted small">Upload a document before selecting sources.</p>'}</div></section>
+      <section class="card pad"><div class="card-head"><h2>Where visitors chat</h2></div>
+      <div class="view-tabs" aria-label="Publishing method">${button('tab-embed', 'Add a chat bubble', '', ` aria-pressed="${onEmbed}"`)}${button('tab-hosted', 'Share a chat link', '', ` aria-pressed="${!onEmbed}"`)}</div>
+      ${!state.emailVerified ? '<p class="callout amber">Verify the owner’s email before publishing.</p>' : !published().length ? '<p class="callout amber">Select one ready source to publish.</p>' : ''}${detail}</section>
+      </div><div class="stack preview-aside">${chat('preview')}<section class="card pad"><div class="card-head"><h2>Appearance</h2></div>
+      <form class="stack" data-form="appearance"><label class="field">Greeting<input name="greeting" maxlength="130" value="${esc(state.greeting)}" required></label>
+      <label class="field">Header color<select name="accent"><option value="#263797"${state.accent === '#263797' ? ' selected' : ''}>Folio blue</option><option value="#2a5a45"${state.accent === '#2a5a45' ? ' selected' : ''}>Juniper green</option><option value="#64382c"${state.accent === '#64382c' ? ' selected' : ''}>Coffee brown</option></select></label><div><button class="btn" type="submit">Update preview</button></div></form></section></div></div>`;
+  }
+
+  function documents() {
+    return heading('Knowledge base', 'Documents', 'Upload text PDFs. Files stay private until you select them for the website widget.', button('upload', 'Upload PDF', 'primary')) +
+      `<div class="grid three"><section class="card pad"><h2>Stored pages</h2><p class="metric section">${stored()}<small> / ${limits.pages}</small></p></section>
+      <section class="card pad"><h2>Uploads today</h2><p class="metric section">${state.uploads}<small> / ${limits.uploads}</small></p></section>
+      <section class="card pad"><h2>Maximum file size</h2><p class="metric section">10<small> MB</small></p></section></div>
+      <section class="card pad section"><div class="card-head"><h2>Library</h2>${goButton('widget', 'Manage public sources')}</div><div class="list">
+      ${state.documents.length ? state.documents.map(doc => `<div class="list-row"><div class="list-label"><span class="file-icon" aria-hidden="true">PDF</span><div><strong>${esc(doc.name)}</strong><div class="small muted">${doc.pages} pages · ${esc(doc.size)} · Ready</div></div></div>
+      <div class="row">${badge(doc.published ? 'Shared with widget' : 'Private', doc.published ? 'blue' : '')}${button('doc-preview', 'Preview', 'tiny', ` data-id="${doc.id}"`)}${button('doc-remove', 'Delete', 'danger tiny', ` data-id="${doc.id}"`)}</div></div>`).join('') : '<p class="small muted">Your library is empty. Upload a PDF to get started.</p>'}</div></section>
+      <p class="small muted section">The page cap counts files currently stored. Deleting a file frees its pages, and a replacement still uses another daily upload. Scanned PDFs need a text layer. This prototype uses sample excerpts and never reads or uploads a selected file.</p>`;
+  }
+
+  function privateChat() {
+    return heading('Knowledge base', 'Private chat', 'Ask from your full library, including files you keep off the widget.', state.chats.private.length ? button('clear-private', 'Clear chat') : '') +
+      `<div class="grid">${chat('private')}<div class="stack">${usage()}<aside class="chat-aside small"><strong>Try the privacy boundary.</strong><p>Ask about the staff delivery here, then ask the same question in the widget preview.</p></aside></div></div>`;
+  }
+
+  function questionRows(items, canDelete) {
+    return items.length ? `<div class="list">${items.map(item => `<div class="list-row"><div class="grow"><strong>${esc(item.text)}</strong><div class="small muted">${item.time ? `Today · ${esc(item.time)}` : item.daysAgo === 0 ? 'Today' : item.daysAgo === 1 ? 'Yesterday' : `${item.daysAgo} days ago`}</div></div><div class="row">${statusBadge(item.answered)}${canDelete ? button('question-remove', 'Delete', 'danger tiny', ` data-id="${item.id}" aria-label="Delete question: ${esc(item.text)}"`) : ''}</div></div>`).join('')}</div>` : '<p class="small muted">There are no questions in this view.</p>';
+  }
+
+  function insightCards() {
+    const topics = new Map();
+    for (const question of state.questions) {
+      const count = topics.get(question.topic) || { total: 0, missing: 0 };
+      count.total++;
+      if (!question.answered) count.missing++;
+      topics.set(question.topic, count);
+    }
+    const sorted = [...topics.entries()].sort((first, second) => second[1].total - first[1].total);
+    const gaps = sorted.filter(([, stats]) => stats.missing > 1);
+    return `<div class="grid equal"><section class="card pad"><div class="card-head"><h2>Top topics</h2></div><div class="list">${sorted.length ? sorted.map(([topic, stats]) => `<div class="list-row"><strong>${esc(topic)}</strong><span class="small muted">${stats.total} ${stats.total === 1 ? 'question' : 'questions'}</span></div>`).join('') : '<p class="small muted">Topics appear after visitors ask questions.</p>'}</div></section>
+      <section class="card pad"><div class="card-head"><h2>Possible knowledge gaps</h2></div><div class="stack">${gaps.length ? gaps.map(([topic, stats]) => `<div class="callout amber"><strong>${esc(topic)}</strong><br>${stats.missing} questions without a supporting source.</div>${topic === 'Parking' ? '<p class="small">Suggested FAQ: <strong>Is customer parking available?</strong> Add an approved answer to your sources when ready.</p>' : ''}`).join('') : '<p class="small muted">Recurring gaps will appear here.</p>'}<p class="small muted">Service errors and blocked requests are excluded from this report.</p></div></section></div>`;
+  }
+
+  function questions() {
+    const list = state.questionFilter === 'missing' ? state.questions.filter(item => !item.answered) : state.questions;
+    return heading('Public chat', 'Visitor questions', 'Review what people asked on the widget or hosted chat page.', badge('7-day inbox · proposed', 'blue plain')) +
+      `<div class="view-tabs" aria-label="Visitor question views">${button('show-inbox', 'Questions inbox', '', ` aria-pressed="${!state.insights}"`)}${button('show-insights', 'Pro insights preview', '', ` aria-pressed="${state.insights}"`)}</div>` +
+      (state.insights ? `${insightCards()}<p class="small muted section">Pro preview uses sample topics and counts. Reporting can retain group summaries separately from individual questions. The launch inbox expiry stays the same.</p>` :
+        `<section class="card pad"><div class="card-head"><h2>Recent questions</h2><label class="field">Filter<select data-field="question-filter"><option value="all"${state.questionFilter === 'all' ? ' selected' : ''}>All questions</option><option value="missing"${state.questionFilter === 'missing' ? ' selected' : ''}>No source found</option></select></label></div>
+        ${questionRows(list, true)}</section><p class="small muted section">Owner-only view. Questions expire automatically in the proposed seven-day window. The demo masks obvious email addresses and phone numbers before adding new questions.</p>`);
+  }
+
+  function plans() {
+    const features = [
+      ['Bots', '1', '3', '10'], ['Stored pages', '10', '100', '500'], ['Messages per day', '50', 'About 10× Free', 'About 50× Free'],
+      ['Website domains per bot', '1', '3', 'Unlimited'], ['Answer model', 'Lower-cost', 'Higher quality', 'Highest quality'],
+      ['Branding', 'Powered by Folio', 'Removable', 'Removable'], ['Scanned PDFs', '—', 'Included', 'Included'],
+      ['Private chat history', '30 days', '6 months', '12 months'], ['Visitor questions', 'Short inbox', 'Short inbox', 'Inbox + topic insights']
+    ];
+    return heading('Account', 'Plans &amp; billing', 'The Free pilot limits are defined. Paid plan limits and prices are illustrative.') +
+      `<div class="grid three"><section class="card pad payment stack"><div class="row between"><h2>Free</h2>${badge('Current', 'blue')}</div><p class="metric">$0</p><p class="small muted">One website bot, 50 shared daily messages, and 10 stored pages.</p></section>
+      <section class="card pad payment stack"><h2>Starter</h2><p>Pricing to be decided</p><p class="small muted">A manually renewed pilot plan for small businesses.</p><div>${button('invoice', 'View invoice example')}</div></section>
+      <section class="card pad payment stack"><h2>Pro</h2><p>Pricing to be decided</p><p class="small muted">More sites and insight into the gaps in your knowledge base.</p><div>${button('go-insights', 'Preview Pro insights')}</div></section></div>
+      <section class="card pad section"><div class="card-head"><h2>Plan comparison</h2>${badge('Paid tiers are illustrative', 'plain')}</div><div class="table-wrap"><table><thead><tr><th scope="col">Feature</th><th scope="col">Free</th><th scope="col">Starter</th><th scope="col">Pro</th></tr></thead><tbody>${features.map(([name, ...cells]) => `<tr><th scope="row">${name}</th>${cells.map(value => `<td>${value}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
+  }
+
+  function customerWebsite() {
+    return `<main id="main" class="customer-site"><div class="cafe-wrap"><div class="cafe-brand">${cafe}</div>
+      <div class="cafe-hero"><div><div class="eyebrow">Coffee &amp; kitchen</div><h1 tabindex="-1">Good coffee, at Juniper.</h1><p>Visit for espresso, a quick bite, or a slow morning.</p></div><div class="cafe-art" aria-hidden="true"><div class="cafe-cup"></div></div></div>
+      <div class="cafe-hours"><strong>Opening hours</strong><p>Weekdays 8 am–6 pm · Weekends 9 am–5 pm</p></div></div>
+      <div class="customer-widget" aria-label="Website chat bubble">${state.visitorOpen ? chat('public') : ''}${button('toggle-launcher', state.visitorOpen ? 'Close chat' : 'Chat with us', 'primary', ` aria-expanded="${state.visitorOpen}"`)}</div></main>`;
+  }
+
+  function render() {
+    if (state.page === 'visitor') {
+      app.innerHTML = `<div class="top"><button class="brand" data-go="overview" aria-label="Folio overview">${mark}Folio</button><div class="row">${badge('Visitor demo', 'plain')}${goButton('widget', 'Back to workspace')}</div></div>
+        ${state.visitorKind === 'embed' ? customerWebsite() : `<main id="main" class="visitor-shell"><div class="eyebrow">Hosted chat link</div><h1 tabindex="-1">${cafe}</h1>${chat('public')}</main>`}`;
+    } else {
+      const screens = { overview, widget, documents, private: privateChat, questions, plans };
+      app.innerHTML = `<div class="shell">${rail()}<div>${topbar()}<main id="main" class="content">${screens[state.page]()}</main></div></div>`;
+    }
+    const log = app.querySelector('.chat-messages');
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+
+  function navigate(page) {
+    state.page = page;
+    state.mobile = false;
+    render();
+    window.scrollTo(0, 0);
+    app.querySelector('h1')?.focus({ preventScroll: true });
+  }
+
+  function showDialog(title, body) {
+    modal.innerHTML = `<div class="card-head"><h2 id="dialog-title">${title}</h2>${button('close', 'Close', 'tiny')}</div><div class="stack">${body}</div>`;
+    if (!modal.open) modal.showModal();
+  }
+
+  function showAccount() {
+    showDialog('Workspace settings', `<div class="row between"><strong>Owner email</strong>${badge(state.emailVerified ? 'Verified' : 'Unverified', state.emailVerified ? 'green' : 'amber')}</div>
+      <p class="small muted">Clerk handles owner sign-in. Visitors can use a published chat without a Folio account.</p>
+      <form data-form="timezone" class="stack"><label class="field">Daily reset time zone<select name="timezone">${['Asia/Karachi', 'Europe/London', 'America/New_York', 'Asia/Dubai', 'UTC'].map(zone => `<option${state.timezone === zone ? ' selected' : ''}>${zone}</option>`).join('')}</select></label><div><button class="btn primary" type="submit">Save time zone</button></div></form>
+      <p class="small muted">The allowance resets at midnight in this time zone. Changing zones does not grant a new allowance.</p>`);
+  }
+
+  function showAuth() {
+    showDialog('Sign in to Folio', `<p>This previews Clerk’s prebuilt sign-in design. No credentials or email address are needed.</p>
+      ${button('verify-demo', 'Continue with Google (demo)', 'primary')}${button('email-demo', 'Continue with email code (demo)')}
+      <p class="small muted right">Secured by Clerk · example branding</p>`);
+  }
+
+  function showNotes() {
+    showDialog('Build notes', `<div class="callout">All screens here use fictional data. Sign-in, answers, installs, emails and payments are simulated.</div>
+      <section class="stack"><h3>Identity and publishing</h3><ul class="small"><li>Clerk Hobby for owners, with proposed Google and email-code sign-in. The prebuilt UI versus a custom Folio screen remains open. Production Google OAuth uses Folio’s credentials.</li><li>FastAPI verifies the authenticated owner and maps the Clerk user ID to a local UUID. Folio enforces ownership, verified email before publishing, and explicit document selection.</li><li>The embed carries only a public widget ID. Approved origins, enabled bot state, and eligible sources are enforced on the server. Native plugins follow pilot demand.</li></ul></section>
+      <section class="stack"><h3>Quota and cost</h3><ul class="small"><li>One pool of 50 messages a day, a midnight reset in the owner’s time zone, live usage, and email at 80% and 100%. Reserve allowance before model calls. Use Redis per-IP protection, a token ceiling, and internal usage accounting.</li><li>Questions capped at about 500 characters. Bound retrieved passages, prompt history and output. Evaluate GPT-6 Luna before replacing the current GPT-4o mini default.</li><li>Budget estimate: about $1 in API costs per fully used free account over 30 days, with hosting and email separate. The exact model evaluation and token caps remain open.</li></ul></section>
+      <section class="stack"><h3>Privacy and launch</h3><ul class="small"><li>Keep uploads private by default. Separate public question history from temporary follow-up context. The seven-day inbox and 30-minute visitor idle timeout are proposed. Redact obvious contact details, give visitors a notice, and keep content out of routine logs.</li><li>Keep Free private history for 30 days with early deletion. Set the idle-account deletion threshold before launch. Provider processing and retention are separate from Folio’s retention.</li><li>Pilot with two or three reachable Pakistani businesses and test a small group of UK web studios in parallel. Guide the first installations on screen share. Referral rewards are outside launch scope.</li></ul></section>`);
+  }
+
+  function showDemo() {
+    showDialog('Demo controls', `<p>Jump to a usage threshold or test the publishing gate. These controls only change this tab.</p>
+      <div class="row">${button('set-usage', '39 used', '', ' data-count="39"')}${button('set-usage', '49 used', '', ' data-count="49"')}${button('set-usage', '50 used', '', ' data-count="50"')}${button('set-usage', 'Simulate midnight reset', '', ' data-count="0"')}</div>
+      <div class="row">${button('toggle-email', state.emailVerified ? 'Simulate unverified email' : 'Simulate email verified')}${button('show-notes', 'Read build notes')}</div>`);
+  }
+
+  function showUpload() {
+    if (state.uploads >= limits.uploads) return showToast('Today’s three uploads have been used. Try again after midnight.');
+    if (stored() >= limits.pages) return showToast('Your library has 10 pages. Delete a file to free some space.');
+    showDialog('Upload text PDF', `<p>Up to 10 MB per file · ${limits.pages - stored()} pages available · ${limits.uploads - state.uploads} uploads left today</p>
+      <form class="stack" data-form="upload"><label class="field">Select a PDF<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
+      <label class="field">Page count for this demo<input name="pages" type="number" min="1" max="${limits.pages - stored()}" value="1" required></label>
+      <p class="small muted">This preview checks the filename and size. Enter the page count to simulate processing. The file stays on your device.</p>
+      <div class="row"><button class="btn primary" type="submit">Simulate upload</button>${button('upload-sample', 'Add sample PDF')}</div><p id="upload-error" class="callout red" role="alert" hidden></p></form>`);
+  }
+
+  function addDocument(name, pages, size) {
+    if (state.uploads >= limits.uploads || stored() + pages > limits.pages) return showToast('That upload would exceed your daily or stored-page limit.');
+    state.documents.push({ id: state.nextDoc++, name, pages, size, published: false, excerpt: 'Example passage. File extraction is simulated in this prototype.' });
+    state.uploads++;
+    modal.close();
+    render();
+    showToast('PDF ready in your private library.');
+  }
+
+  function resetPublicWhenSourcesChange() {
+    state.chats.public = [];
+    state.chats.preview = [];
+    if (!readyToPublish()) {
+      state.embed = false;
+      state.hosted = false;
+    }
+  }
+
+  function answer(question, stage) {
+    const isGuest = stage === 'public';
+    const allowed = stage === 'private' ? state.documents : published();
+    const canAsk = stage === 'private' ? state.emailVerified : stage === 'preview' || state[state.visitorKind];
+    if (!question || question.length > limits.question || !allowed.length || !canAsk) return;
+    if (used() >= limits.messages) return showToast('Daily allowance reached.');
+    if (isGuest && Date.now() - state.lastPublicActivity > 30 * 60 * 1000) state.chats.public = [];
+    const sample = answerExamples.find(example => example.pattern.test(question) && allowed.some(doc => doc.id === example.id));
+    const source = sample ? allowed.find(doc => doc.id === sample.id) : null;
+    const response = sample ? sample.answer : 'I couldn’t find an answer in the available sources.';
+    state.chats[stage].push({ question, answer: response, source });
+    state.counts[stage]++;
+    if (isGuest) {
+      state.lastPublicActivity = Date.now();
+      const masked = question.replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, '[email removed]')
+        .replace(/(?:\+?\d[\d ().-]{7,}\d)/g, '[phone removed]');
+      const topic = sample ? sample.topic : /park/i.test(question) ? 'Parking' : 'Other questions';
+      state.questions.unshift({ id: state.nextQuestion++, text: masked, topic, answered: Boolean(sample), time: now(), daysAgo: 0 });
+    }
+    const total = used();
+    render();
+    if (total === 40) showToast('80% used. Folio would send an email to the owner.');
+    if (total === 50) showToast('100% used. Folio would email the owner and pause answers until midnight.');
+    app.querySelector('textarea[name="message"]')?.focus({ preventScroll: true });
+  }
+
+  async function copyText(value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast('Copied to clipboard.');
+    } catch {
+      showDialog('Copy this example', `<label class="field">Example text<textarea rows="5" readonly>${esc(value)}</textarea></label>`);
+      modal.querySelector('textarea').select();
+    }
+  }
+
+  function onAction(control) {
+    const id = Number(control.dataset.id);
+    const doc = state.documents.find(item => item.id === id);
+    switch (control.dataset.action) {
+      case 'menu':
+        state.mobile = !state.mobile;
+        render();
+        app.querySelector('.mobile-menu')?.focus();
+        break;
+      case 'close': modal.close(); break;
+      case 'account': showAccount(); break;
+      case 'notes': case 'show-notes': showNotes(); break;
+      case 'auth': showAuth(); break;
+      case 'email-demo':
+        showDialog('Email code preview', `<p>In production Clerk would email a sign-in code. Continue with the simulated verification to explore the workspace.</p>${button('verify-demo', 'Verify demo email', 'primary')}`);
+        break;
+      case 'verify-demo':
+        state.emailVerified = true;
+        modal.close();
+        navigate('overview');
+        showToast('Demo owner verified.');
+        break;
+      case 'demo': showDemo(); break;
+      case 'set-usage': {
+        const count = Number(control.dataset.count);
+        state.counts = count === 0 ? { public: 0, preview: 0, private: 0 } : { public: count - 10, preview: 4, private: 6 };
+        if (count === 0) state.uploads = 0;
+        modal.close();
+        render();
+        showToast(count === 0 ? 'Midnight simulated. Both daily allowances refreshed.' : `Daily usage set to ${count} of 50.`);
+        break;
+      }
+      case 'toggle-email':
+        state.emailVerified = !state.emailVerified;
+        resetPublicWhenSourcesChange();
+        modal.close();
+        render();
+        showToast(state.emailVerified ? 'Owner email verified.' : 'Owner email unverified. Public chat is off.');
+        break;
+      case 'upload': showUpload(); break;
+      case 'upload-sample': addDocument('Accessibility FAQ.pdf', 1, '0.1 MB'); break;
+      case 'doc-preview':
+        if (doc) showDialog(esc(doc.name), `<p>${esc(doc.excerpt)}</p><p class="small muted">Sample extracted text · ${doc.pages} pages · ${doc.published ? 'Shared with the widget' : 'Private'}</p>`);
+        break;
+      case 'doc-remove':
+        if (doc) showDialog('Delete this demo file?', `<p><strong>${esc(doc.name)}</strong> will free ${doc.pages} ${doc.pages === 1 ? 'page' : 'pages'} and stop being a public source. Today’s upload count stays the same.</p><div>${button('doc-confirm', 'Delete file', 'danger', ` data-id="${id}"`)}</div>`);
+        break;
+      case 'doc-confirm':
+        if (doc) {
+          state.documents = state.documents.filter(item => item.id !== id);
+          resetPublicWhenSourcesChange();
+          modal.close();
+          render();
+          showToast('File removed from the demo library.');
+        }
+        break;
+      case 'tab-embed': case 'tab-hosted': state.installTab = control.dataset.action.slice(4); render(); break;
+      case 'copy-embed': copyText(demoSnippet()); break;
+      case 'copy-guide': copyText(`Folio prototype for ${state.domain}\n${sitePlatforms[state.platform][1]}\n\n${demoSnippet()}\n\nIllustrative code only.`); break;
+      case 'copy-hosted': copyText(hostedExample); break;
+      case 'check-site':
+        if (state.domain) {
+          state.siteChecked = true;
+          render();
+          showToast(`Demo install detected on ${state.domain}.`);
+        }
+        break;
+      case 'toggle-embed':
+        if (state.embed || (readyToPublish() && state.siteChecked)) {
+          state.embed = !state.embed;
+          if (!state.embed) state.chats.public = [];
+          render();
+          showToast(state.embed ? 'Website bubble is live in the demo.' : 'Website bubble paused.');
+        }
+        break;
+      case 'toggle-hosted':
+        if (state.hosted || readyToPublish()) {
+          state.hosted = !state.hosted;
+          if (!state.hosted) state.chats.public = [];
+          render();
+          showToast(state.hosted ? 'Hosted chat is enabled in the demo.' : 'Hosted chat disabled.');
+        }
+        break;
+      case 'open-embed': case 'open-hosted':
+        state.visitorKind = control.dataset.action.slice(5);
+        state.visitorOpen = false;
+        navigate('visitor');
+        break;
+      case 'toggle-launcher':
+        state.visitorOpen = !state.visitorOpen;
+        render();
+        (state.visitorOpen ? app.querySelector('textarea') : app.querySelector('[data-action="toggle-launcher"]'))?.focus({ preventScroll: true });
+        break;
+      case 'prompt': {
+        const stage = control.dataset.stage;
+        const prompts = stage === 'private' ? ['When does the staff delivery arrive?', 'What time do we open on Sunday?'] : ['Do you offer oat milk?', 'Is there customer parking?'];
+        answer(prompts[control.dataset.index], stage);
+        break;
+      }
+      case 'clear-private': state.chats.private = []; render(); showToast('Private draft cleared. Used messages still count today.'); break;
+      case 'show-inbox': state.insights = false; render(); break;
+      case 'show-insights': state.insights = true; render(); break;
+      case 'go-insights': state.insights = true; navigate('questions'); break;
+      case 'question-remove':
+        state.questions = state.questions.filter(item => item.id !== id);
+        render();
+        showToast('Question removed from the demo inbox.');
+        break;
+      case 'invoice':
+        showDialog('Starter invoice example', `<p>Choose a direct payment method for the pilot. A real plan would be activated after the merchant confirms the invoice amount and reference.</p><div class="callout"><strong>Pakistan pilot</strong><br>Raast merchant QR or a Safepay hosted payment link · manually renewed.</div><p>For international self-serve subscriptions, Paddle is an option to evaluate. No price or payment is set in this prototype.</p>`);
+        break;
+    }
+  }
+
+  function websiteHost(value) {
+    try {
+      const input = value.trim();
+      const url = new URL(input.includes('://') ? input : `https://${input}`);
+      const hostname = url.hostname.replace(/\.$/, '');
+      if (url.protocol !== 'https:' || url.username || url.password || url.port || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)) return '';
+      return hostname;
+    } catch { return ''; }
+  }
+
+  document.addEventListener('click', event => {
+    const control = event.target.closest('button[data-go], button[data-action]');
+    if (!control || control.disabled) return;
+    if (control.dataset.go) navigate(control.dataset.go);
+    else onAction(control);
+  });
+
+  document.addEventListener('change', event => {
+    const target = event.target;
+    if (target.dataset.source) {
+      const doc = state.documents.find(item => item.id === Number(target.dataset.source));
+      if (!doc) return;
+      doc.published = target.checked;
+      resetPublicWhenSourcesChange();
+      render();
+      app.querySelector(`[data-source="${doc.id}"]`)?.focus({ preventScroll: true });
+    }
+    if (target.dataset.field === 'question-filter') {
+      state.questionFilter = target.value;
+      render();
+      app.querySelector('[data-field="question-filter"]')?.focus({ preventScroll: true });
+    }
+  });
+
+  document.addEventListener('submit', event => {
+    const form = event.target;
+    if (!form.dataset.form) return;
+    event.preventDefault();
+    const data = new FormData(form);
+    switch (form.dataset.form) {
+      case 'chat': answer(String(data.get('message') || '').trim(), form.dataset.stage); break;
+      case 'site': {
+        const host = websiteHost(String(data.get('domain') || ''));
+        if (!host) return showToast('Enter a public HTTPS site address, such as www.example.com.');
+        if (host !== state.domain) {
+          state.siteChecked = false;
+          state.embed = false;
+        }
+        state.domain = host;
+        state.platform = data.get('platform');
+        render();
+        showToast('Website settings saved.');
+        break;
+      }
+      case 'appearance':
+        state.greeting = String(data.get('greeting')).trim() || state.greeting;
+        if (['#263797', '#2a5a45', '#64382c'].includes(data.get('accent'))) state.accent = data.get('accent');
+        render();
+        showToast('Widget appearance updated.');
+        break;
+      case 'timezone':
+        state.timezone = data.get('timezone');
+        modal.close();
+        render();
+        showToast('Time zone saved. Today’s usage is preserved.');
+        break;
+      case 'upload': {
+        const file = data.get('pdf');
+        const pages = Number(data.get('pages'));
+        const error = form.querySelector('#upload-error');
+        let message = '';
+        if (!file?.size || !/\.pdf$/i.test(file.name)) message = 'Choose a non-empty PDF file.';
+        else if (file.size > limits.bytes) message = 'This file exceeds 10 MB.';
+        else if (!Number.isInteger(pages) || pages < 1 || pages + stored() > limits.pages) message = 'This upload would exceed 10 stored pages.';
+        if (message) { error.hidden = false; error.textContent = message; }
+        else addDocument(file.name, pages, `${Math.max(0.01, file.size / 1_000_000).toFixed(2)} MB`);
+        break;
+      }
+    }
+  });
+
+  render();
+  </script>
+</body>
+</html>

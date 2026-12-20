@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Folio backup at 04:00 Pakistan time
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Karachi
+AccuracySec=1min
+# Avoid a catch-up backup interrupting business hours after a reboot.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

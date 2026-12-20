@@ -1,0 +1,16 @@
+[Unit]
+Description=Encrypted Folio backup to Google Drive
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=azureuser
+WorkingDirectory=/home/azureuser/folio-release
+EnvironmentFile=/home/azureuser/.config/folio/backup.env
+ExecStart=/usr/bin/bash /home/azureuser/folio-release/deployment/nightly-backup.sh
+TimeoutStartSec=30min
+TimeoutStopSec=3min
+KillMode=mixed
+UMask=0077

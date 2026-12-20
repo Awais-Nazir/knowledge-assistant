@@ -1,0 +1,101 @@
+[project]
+name = "knowledge-assistant"
+version = "0.1.0"
+description = "Production-ready AI SaaS backend with modern RAG"
+requires-python = ">=3.12"
+
+dependencies = [
+    # â”€â”€ Web framework â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "fastapi>=0.115.0",           # the web framework
+    "uvicorn[standard]>=0.30.0",  # ASGI server that runs FastAPI
+
+    # â”€â”€ Database â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "sqlalchemy[asyncio]>=2.0.0", # async ORM
+    "asyncpg>=0.29.0",            # async PostgreSQL driver
+    "pgvector>=0.3.0",            # pgvector SQLAlchemy type
+    "alembic>=1.13.0",            # database migrations
+
+    # â”€â”€ Cache / Queue â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "redis[hiredis]>=5.0.0",      # Redis client (hiredis = faster parser)
+    "celery[redis]>=5.4.0",       # background task queue
+
+    # â”€â”€ Auth â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "PyJWT>=2.15.1",             # legacy HS256 tokens
+    "pyotp>=2.12.5,<3",
+    "qrcode>=8.2,<9",
+    "Authlib>=1.9.11,<1.10",
+    "joserfc>=1.8,<2",
+    "pwdlib[argon2,bcrypt]>=0.4.2,<0.5",
+    "cryptography>=50.0.2,<51",
+    "bcrypt>=4.0.0",            # password hashing
+    "clerk-backend-api>=7.1.1",
+    "svix>=2.11.1",
+
+    # â”€â”€ Config & Validation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "pydantic>=2.7.0",            # data validation (v2)
+    "pydantic-settings>=2.3.0",   # reads .env into pydantic models
+    "python-dotenv>=1.0.0",       # loads .env file
+    'pydantic[email]',
+    # â”€â”€ File handling â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "python-multipart>=0.0.31",   # required for FastAPI file uploads
+    "aiofiles>=23.0.0",           # async file read/write
+
+    # â”€â”€ Document parsing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "pypdfium2>=4.30,<6",
+    "pytesseract>=0.3.13,<0.4",
+    "pypdf>=6.21.4",              # PDF text extraction
+    "python-docx>=1.1.0",         # DOCX text extraction
+    "lxml>=6.2.0",                # bounded parsing of Word document XML
+
+    # â”€â”€ RAG â€” Embeddings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "openai>=1.35.0",             # OpenAI embeddings + LLM
+    "rank-bm25>=0.2.2",           # BM25 sparse index
+
+    # â”€â”€ RAG â€” Reranking â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "flashrank>=0.2.0",           # local cross-encoder reranker
+
+    # â”€â”€ Logging â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "structlog>=24.0.0",          # structured JSON logging
+    "sentry-sdk>=3.0.1,<4",       # sanitized backend error events
+
+    # â”€â”€ HTTP client â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "httpx>=0.27.0",              # async HTTP (used for Ollama + tests)
+    "boto3>=1.35,<2",             # SES transactional email
+]
+
+[project.optional-dependencies]
+huggingface = ["sentence-transformers>=3.0.0"]
+dev = [
+    # â”€â”€ Testing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",     # async test support
+    "pytest-cov>=5.0.0",          # coverage reports
+    "httpx>=0.27.0",              # test client for FastAPI
+
+    # â”€â”€ Code quality â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "ruff>=0.4.0",                # linter + formatter (replaces flake8+black)
+    "mypy>=1.10.0",               # type checker
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]   # errors, pyflakes, import sort, upgrades
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"             # every async test runs automatically
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = false                    # we'll tighten this as we go
+ignore_missing_imports = true
