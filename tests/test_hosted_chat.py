@@ -214,6 +214,159 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(published.status_code, 200, published.text)
         return published.json()["hosted_slug"]
 
+    async def test_whatsapp_signup(self):
+        import hashlib
+        import hmac
+        import time
+
+        from cryptography.fernet import Fernet
+        from pydantic import SecretStr
+
+        from app.models.bot import WhatsAppLink
+        from app.services.whatsapp import READY
+        from app.workers import whatsapp_tasks as tasks
+
+        await self.publish()
+        path = "/api/v1/bot/whatsapp"
+        phone = "12345678901"
+        waba = "34567890123"
+        self.enterContext(
+            patch.multiple(
+                settings,
+                WHATSAPP_APP_SECRET=SecretStr("secret"),
+                WHATSAPP_TOKEN_KEY=SecretStr(Fernet.generate_key().decode()),
+                WHATSAPP_VERIFY_TOKEN=SecretStr("verify"),
+                WHATSAPP_APP_ID="123456",
+                WHATSAPP_CONFIG_ID="456789",
+                WHATSAPP_NUMBERS=SecretStr("{}"),
+            )
+        )
+        self.enterContext(patch.object(tasks, "AsyncSessionLocal", self.sessions))
+        send = self.enterContext(patch.object(tasks, "send"))
+        self.enterContext(
+            patch(
+                "app.api.routers.whatsapp.display_number", return_value="+923001111111"
+            )
+        )
+        sync = []
+
+        async def graph(method, edge, token=None, **kwargs):
+            if edge == "oauth/access_token":
+                return {"access_token": "private-business-token"}
+            self.assertEqual(token, "private-business-token")
+            if edge == waba + "/phone_numbers":
+                return {
+                    "data": [
+                        dict(
+                            id=phone,
+                            display_phone_number="+923001111111",
+                            is_on_biz_app=True,
+                            platform_type="CLOUD_API",
+                        )
+                    ]
+                }
+            if edge == phone + "/smb_app_data":
+                sync.append(kwargs["json"]["sync_type"])
+                if len(sync) == 2:
+                    raise AppException("retry", 502)
+                return {"request_id": sync[-1]}
+            self.assertEqual(edge, waba + "/subscribed_apps")
+            return {"success": True}
+
+        self.enterContext(patch("app.services.whatsapp_signup.call", side_effect=graph))
+        self.enterContext(patch("app.api.routers.whatsapp.call", side_effect=graph))
+        other = {"test-role": "other"}
+
+        async def payload(headers=None):
+            nonce = (await self.http.post(path + "/start", headers=headers)).json()[
+                "nonce"
+            ]
+            return dict(nonce=nonce, code="test", waba=waba, coexist=True)
+
+        data = await payload()
+
+        async def finish(data, headers=None):
+            return (
+                await self.http.post(path + "/connect", json=data, headers=headers)
+            ).status_code
+
+        self.assertEqual(await finish(data, other), 409)
+        self.assertEqual(await finish(dict(await payload(), phone="987654321")), 422)
+        self.assertEqual(await finish(data), 502)
+        self.assertTrue((await self.http.get(path)).json()["incomplete"])
+        self.assertEqual(await finish(data), 409)
+        self.assertEqual(await finish(await payload()), 200)
+        self.assertEqual(await finish(await payload(other), other), 409)
+        self.assertEqual(sync, ["smb_app_state_sync", "history", "history"])
+        result = await self.http.put(path, json={"enabled": True})
+        self.assertTrue(result.json()["linked"])
+        self.assertNotIn("private-business-token", result.text)
+        async with self.sessions() as db:
+            link = await db.get(WhatsAppLink, UUID(result.json()["workspace"]))
+            self.assertNotIn("private-business-token", link.ciphertext)
+        redis = await self.enterAsyncContext(
+            Redis.from_url(TEST_REDIS, decode_responses=True)
+        )
+
+        async def event(field="messages", account=waba, mid=None):
+            echo = field == "smb_message_echoes"
+            msg = {
+                "id": mid or str(uuid4()),
+                "type": "text",
+                "timestamp": str(int(time.time())),
+                "text": {"body": "Hello"},
+                "to" if echo else "from": "923001234567",
+            }
+            value = {
+                "metadata": {"phone_number_id": phone},
+                "message_echoes" if echo else "messages": [msg],
+            }
+            if field == "history":
+                value["history"] = [{"metadata": {"progress": 100}}]
+            if field == "account_update":
+                value = {"event": "PARTNER_REMOVED", "waba_info": {"waba_id": waba}}
+            body = json.dumps(
+                {
+                    "object": "whatsapp_business_account",
+                    "entry": [
+                        {"id": account, "changes": [{"field": field, "value": value}]}
+                    ],
+                }
+            ).encode()
+            signature = (
+                "sha256=" + hmac.new(b"secret", body, hashlib.sha256).hexdigest()
+            )
+            response = await self.http.post(
+                "/api/v1/webhooks/whatsapp",
+                content=body,
+                headers={"x-hub-signature-256": signature},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        await event(account="9999999")
+        await event("history")
+        self.assertEqual((await self.http.get(path)).json()["sync_progress"], 100)
+        self.assertEqual(await redis.zcard(READY), 0)
+        await event()
+        (chat,) = await redis.zrange(READY, 0, -1)
+        await tasks.process_chat(redis, chat)
+        self.assertEqual(send.await_count, 1)
+        await event()
+        echo_id = str(uuid4())
+        for _ in range(2):
+            await event("smb_message_echoes", mid=echo_id)
+        await tasks.process_chat(redis, chat)
+        await event()
+        self.assertEqual(await redis.zcard(READY), 0)
+        self.assertEqual(send.await_count, 1)
+        self.assertEqual(len((await self.http.get(path)).json()["staff"]), 1)
+        self.assertTrue((await self.http.delete(path)).json()["unsubscribed"])
+        self.assertFalse((await self.http.get(path)).json()["configured"])
+
+        self.assertEqual(await finish(await payload()), 200)
+        await event("account_update", account="999999")
+        self.assertFalse((await self.http.get(path)).json()["configured"])
+
     async def test_whatsapp_receptionist(self):
         import hashlib
         import hmac

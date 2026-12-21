@@ -89,3 +89,20 @@ class BotSource(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     bot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+
+
+class WhatsAppLink(Base, TimestampMixin):
+    __tablename__ = "whatsapp_links"
+
+    bot: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("bots.public_id", ondelete="CASCADE"), primary_key=True
+    )
+    phone: Mapped[str] = mapped_column(String(32), unique=True)
+    waba: Mapped[str] = mapped_column(String(32), unique=True)
+    display: Mapped[str] = mapped_column(Text)
+    ciphertext: Mapped[str] = mapped_column(Text)
+    coexist: Mapped[bool] = mapped_column(Boolean)
+    ready: Mapped[bool] = mapped_column(Boolean, default=False)
+    contacts: Mapped[str | None] = mapped_column(Text)
+    history: Mapped[str | None] = mapped_column(Text)
+    sync_progress: Mapped[int | None]

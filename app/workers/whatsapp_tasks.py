@@ -15,9 +15,10 @@ from app.core.database import AsyncSessionLocal, engine
 from app.core.exceptions import AppException
 from app.models.bot import Bot
 from app.services.hosted_chat import SESSION_SECONDS, open_session, public_target
-from app.services.whatsapp import READY, numbers, send
+from app.services.whatsapp import READY, send
 from app.services.whatsapp_copy import say
 from app.services.whatsapp_dialog import turn
+from app.services.whatsapp_signup import binding
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -58,11 +59,16 @@ async def prepare(redis, db, chat, message, target):
     state = json.loads(await redis.get(key) or "{}")
     if (
         not state
+        or state.get("revision") != message["revision"]
         or state["key"] != target.session_key(state["session"])
         or not await redis.exists(state["key"])
     ):
         session = await open_session(target)
-        state = {"session": session, "key": target.session_key(session)}
+        state = {
+            "session": session,
+            "key": target.session_key(session),
+            "revision": message["revision"],
+        }
         await redis.set(key, json.dumps(state), ex=SESSION_SECONDS)
     if "answer" in message:
         return state["key"] == message["context"]
@@ -75,23 +81,37 @@ async def prepare(redis, db, chat, message, target):
     message.update(answer=answer, context=state["key"])
     message.pop("text", None)
     async with redis.pipeline(transaction=True) as pipe:
-        pipe.set(key, json.dumps(state), ex=SESSION_SECONDS)
+        # An echo may have cleared this draft while the model was running.
+        pipe.eval(
+            "if redis.call('EXISTS',KEYS[1])==0 then "
+            "redis.call('SET',KEYS[2],ARGV[1],'EX',ARGV[2]) end",
+            2,
+            chat + ":staff",
+            key,
+            json.dumps(state),
+            SESSION_SECONDS,
+        )
         pipe.lset(chat + ":queue", 0, json.dumps(message))
         await pipe.execute()
     return True
 
 
 async def handle(redis, chat, message):
-    number = numbers().get(message["phone"])
     if (
-        not number
-        or str(number.bot) != message["bot"]
+        await redis.exists(chat + ":staff")
         or time.time() - message["timestamp"] >= 86400
     ):
         return
     async with AsyncSessionLocal() as db:
         target = await active_target(db, message)
-        if not target or not await prepare(redis, db, chat, message, target):
+        if not target:
+            return
+        phone, number = await binding(db, target.bot)
+        if not number or phone != message["phone"] or str(number.bot) != message["bot"]:
+            return
+        if not await prepare(redis, db, chat, message, target) or await redis.exists(
+            chat + ":staff"
+        ):
             return
         current = await active_target(db, message)
         if (
@@ -102,7 +122,9 @@ async def handle(redis, chat, message):
             != message["context"]
         ):
             return
-    if time.time() - message["timestamp"] < 86400:
+    if time.time() - message["timestamp"] < 86400 and not await redis.exists(
+        chat + ":staff"
+    ):
         await send(message["phone"], number, message["sender"], message["answer"])
 
 

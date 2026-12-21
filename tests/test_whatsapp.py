@@ -147,3 +147,33 @@ def test_language():
     assert language("ملاقات کب ہو سکتی ہے؟") == 1
     assert language("Mujhe appointment chahiye") == 2
     assert language("BOOK", 2) == 2
+
+
+@pytest.mark.asyncio
+async def test_cloud_signup_registration():
+    from app.services import whatsapp_signup as signup
+
+    link = SimpleNamespace(waba="123456", phone="987654", coexist=False, ready=False)
+    calls = []
+    factory = httpx.AsyncClient
+
+    def graph(request):
+        assert request.headers["authorization"] == "Bearer fixture"
+        assert "fixture" not in str(request.url)
+        calls.append(request.url.path.split("/")[-1])
+        if calls[-1] == "register":
+            assert json.loads(request.content) == {
+                "messaging_product": "whatsapp",
+                "pin": "012345",
+            }
+        return httpx.Response(200, json={"success": True})
+
+    with patch.object(
+        httpx,
+        "AsyncClient",
+        side_effect=lambda **kw: factory(transport=httpx.MockTransport(graph), **kw),
+    ):
+        await signup.provision(link, "fixture", SecretStr("012345"), False)
+        assert link.ready
+        await signup.provision(link, "fixture", None, True)
+    assert calls == ["subscribed_apps", "register", "subscribed_apps"]
