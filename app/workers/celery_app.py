@@ -50,6 +50,11 @@ celery_app.conf.update(
 
 
 if settings.WHATSAPP_APP_SECRET.get_secret_value():
+    celery_app.conf.beat_schedule["appointment-care"] = {
+        "task": "app.workers.whatsapp_tasks.appointment_care",
+        "schedule": 60,
+        "options": {"expires": 55},
+    }
     celery_app.conf.beat_schedule["whatsapp-inbox"] = {
         "task": "app.workers.whatsapp_tasks.process_inbox",
         "schedule": 3,

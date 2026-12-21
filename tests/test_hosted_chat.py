@@ -430,7 +430,7 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             Redis.from_url(TEST_REDIS, decode_responses=True)
         )
 
-        async def chat(text, duplicate=False, expect=True, retry=False):
+        async def chat(text, duplicate=False, expect=True, retry=False, voice=False):
             body = json.dumps(
                 {
                     "object": "whatsapp_business_account",
@@ -443,7 +443,11 @@ class HostedChatTests(IsolatedAsyncioTestCase):
                                         "metadata": {"phone_number_id": phone},
                                         "messages": [
                                             {
-                                                "type": "text",
+                                                "type": "audio" if voice else "text",
+                                                "audio": {
+                                                    "voice": True,
+                                                    "id": "123456",
+                                                },
                                                 "from": "923001234567",
                                                 "id": str(uuid4()),
                                                 "timestamp": str(int(time.time())),
@@ -475,6 +479,13 @@ class HostedChatTests(IsolatedAsyncioTestCase):
 
         self.assertIn("Test clinic", await chat("Hello", True))
         self.assertIn("9 AM", await chat("When do you open?"))
+        with patch(
+            "app.services.voice.transcribe", return_value="When do you open?"
+        ) as speech:
+            self.assertIn("9 AM", await chat("", duplicate=True, voice=True))
+            speech.assert_awaited_once()
+        with patch("app.services.voice.transcribe", return_value=""):
+            self.assertIn("type", await chat("", voice=True))
 
         async def translated(prompt, system, **kwargs):
             question = json.loads(prompt)["question"]
@@ -499,24 +510,144 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertIn("ہاں", await chat("احمد"))
         await chat("نہیں")
         self.assertFalse((await self.http.get("/api/v1/bot/leads")).json())
-        self.assertIn("naam", await chat("Mujhe call karein"))
+        with patch("app.services.voice.transcribe", return_value="Mujhe call karein"):
+            self.assertIn("naam", await chat("", voice=True))
         self.assertIn("HAAN", await chat("Ahmed"))
         self.assertIn("save ho gayi", await chat("haan", True))
         leads = (await self.http.get("/api/v1/bot/leads")).json()
         self.assertEqual(len(leads), 1)
         self.assertEqual(leads[0]["source_channel"], "whatsapp")
         self.assertEqual(leads[0]["phone"], "+923001234567")
-        self.assertIn("وقت", await chat("ملاقات کا وقت لینا ہے"))
+        from cryptography.fernet import Fernet
+
+        self.enterContext(
+            patch.object(
+                settings,
+                "WHATSAPP_TOKEN_KEY",
+                SecretStr(Fernet.generate_key().decode()),
+            )
+        )
+        prefs = "/api/v1/bot/appointment-settings"
+        self.assertEqual((await self.http.get(prefs)).json()["hours"], 24)
+        self.assertEqual(
+            (await self.http.put(prefs, json={"zone": "Bogus"})).status_code, 422
+        )
+        self.assertEqual(
+            (
+                await self.http.put(
+                    prefs, json={"reminder": "visit", "missed": "missed"}
+                )
+            ).status_code,
+            200,
+        )
+        with patch(
+            "app.services.voice.transcribe", return_value="ملاقات کا وقت لینا ہے"
+        ):
+            self.assertIn("وقت", await chat("", voice=True))
         self.assertIn("نام", await chat("۱"))
         await chat("علی")
         self.assertIn("دوبارہ", await chat("bad-email"))
         await chat("ali@example.com")
         self.assertIn("ہاں", await chat("مشاورت"))
         self.assertIsNone((await self.http.get(schedule)).json()[0]["email"])
-        self.assertIn("تصدیق ہو گئی", await chat("ہاں", True))
+        with patch("app.services.voice.transcribe", return_value="yes alerts"):
+            await chat("", voice=True)
+            self.assertIsNone((await self.http.get(schedule)).json()[0]["email"])
+        self.assertIn("تصدیق ہو گئی", await chat("YES ALERTS", True))
         slot = (await self.http.get(schedule)).json()[0]
         self.assertEqual(slot["channel"], "whatsapp")
         self.assertEqual(slot["email"], "ali@example.com")
+        await chat("confirm")
+        await chat("yes")
+        self.assertTrue((await self.http.get(schedule)).json()[0]["confirmed"])
+        from app.models.hosted import Appointment
+
+        async def shift(slot, hours):
+            async with self.sessions() as db:
+                item = await db.get(Appointment, UUID(slot["id"]))
+                item.starts_at = datetime.now(UTC) + timedelta(hours=hours)
+                if "recipient" in item.care:
+                    item.care = {**item.care, "consent": int(time.time()) - 86400}
+                await db.commit()
+
+        async def deliver(slot):
+            async with self.sessions() as db:
+                await tasks.deliver(db, redis, UUID(slot["id"]))
+
+        await shift(slot, 23)
+        import httpx
+
+        async with self.sessions() as db:
+            item = await db.get(Appointment, UUID(slot["id"]))
+            staff = item.care["chat"] + ":staff"
+        await redis.set(staff, 1, ex=30)
+        with patch(
+            "app.services.whatsapp.template", side_effect=httpx.ConnectTimeout("test")
+        ) as failed:
+            await deliver(slot)
+            failed.assert_not_awaited()
+            await redis.delete(staff)
+            await deliver(slot)
+            await deliver(slot)
+            failed.assert_awaited_once()
+        async with self.sessions() as db:
+            item = await db.get(Appointment, UUID(slot["id"]))
+            item.care = {**item.care, "reminder": {**item.care["reminder"], "retry": 0}}
+            await db.commit()
+        with patch("app.services.whatsapp.template", return_value=True) as template:
+            await deliver(slot)
+            await deliver(slot)
+            template.assert_awaited_once()
+            with patch.object(tasks, "engine") as engine:
+                from unittest.mock import AsyncMock
+
+                engine.dispose = AsyncMock()
+                await tasks.sweep()
+            template.assert_awaited_once()
+            await shift(slot, -1)
+            mark = schedule + "/" + slot["id"] + "/attendance"
+            self.assertEqual(
+                (
+                    await self.http.put(
+                        mark, json={"outcome": "missed"}, headers={"test-role": "other"}
+                    )
+                ).status_code,
+                404,
+            )
+            self.assertEqual(
+                (await self.http.put(mark, json={"outcome": "missed"})).status_code, 200
+            )
+            await deliver(slot)
+            self.assertEqual(template.await_count, 2)
+            await self.http.post(
+                schedule, json={"starts_at": start.isoformat(), "count": 2}
+            )
+            await chat("rebook")
+            await chat("1")
+            await chat("yes")
+            slots = (await self.http.get(schedule)).json()
+            self.assertTrue(slots[1]["recovered"])
+            await chat("reschedule")
+            await chat("1")
+            await chat("yes")
+            slots = (await self.http.get(schedule)).json()
+            self.assertIsNone(slots[1]["email"])
+            self.assertTrue(slots[2]["recovered"])
+            await chat("cancel " + slots[1]["id"].replace("-", "")[:10])
+            self.assertTrue((await self.http.get(schedule)).json()[2]["email"])
+            await chat("STOP")
+            async with self.sessions() as db:
+                self.assertNotIn(
+                    "recipient", (await db.get(Appointment, UUID(slots[2]["id"]))).care
+                )
+            await shift(slots[2], 22)
+            await deliver(slots[2])
+            self.assertEqual(template.await_count, 2)
+            await chat("cancel")
+            await chat("yes")
+            self.assertEqual(
+                sum(bool(s["email"]) for s in (await self.http.get(schedule)).json()), 1
+            )
         send.side_effect = [TimeoutError(), None]
         before = self.rank.await_count
         await chat("Clinic kab khulta hai?", retry=True)

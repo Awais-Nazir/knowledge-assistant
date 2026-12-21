@@ -1,5 +1,6 @@
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from pydantic import AwareDatetime, BaseModel, Field
@@ -74,6 +75,9 @@ async def schedule(db: Database, owner: Owner):
             topic=s.topic,
             channel=s.channel,
             contacted=s.contacted,
+            attendance=s.care.get("attendance"),
+            confirmed=s.care.get("confirmed", False),
+            recovered=s.care.get("recovered", False),
         )
         for s in slots
     ]
@@ -140,3 +144,44 @@ async def remove(slot_id: uuid.UUID, db: Database, owner: Owner, booked: bool = 
     await db.delete(slot)
     await db.commit()
     return {"removed": True}
+
+
+class Preferences(BaseModel):
+    hours: int = Field(default=24, ge=1, le=168)
+    zone: str = Field(default="Asia/Karachi", max_length=80)
+    reminder: str = Field(default="", pattern="^[a-z0-9_]{0,128}$")
+    missed: str = Field(default="", pattern="^[a-z0-9_]{0,128}$")
+    locale: str = Field(default="en_US", pattern="^[a-z]{2,3}(_[A-Z]{2})?$")
+
+
+@router.get("/bot/appointment-settings")
+async def preferences(db: Database, owner: Owner):
+    return Preferences(**(await owner_bot(db, owner)).automation)
+
+
+@router.put("/bot/appointment-settings")
+async def configure(data: Preferences, db: Database, owner: Owner):
+    from zoneinfo import ZoneInfo
+
+    try:
+        ZoneInfo(data.zone)
+    except (KeyError, ValueError):
+        raise AppException("Enter a valid IANA time zone.", 422) from None
+    bot = await owner_bot(db, owner, lock=True)
+    bot.automation = data.model_dump()
+    await db.commit()
+    return data
+
+
+class Attendance(BaseModel):
+    outcome: Literal["attended", "missed"] | None
+
+
+@router.put("/bot/appointments/{slot_id}/attendance")
+async def attendance(slot_id: uuid.UUID, data: Attendance, db: Database, owner: Owner):
+    slot = await owned_slot(db, owner, slot_id)
+    if not slot.email or slot.starts_at + DURATION > datetime.now(UTC):
+        raise AppException("Choose a completed appointment.", 409)
+    slot.care = {**slot.care, "attendance": data.outcome}
+    await db.commit()
+    return data

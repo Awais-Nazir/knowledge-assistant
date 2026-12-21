@@ -3,6 +3,29 @@
 import re
 
 COPY = {
+    "cancelled_visit": (
+        "Appointment cancelled",
+        "ملاقات منسوخ ہو گئی",
+        "Appointment cancel ho gayi",
+    ),
+    "opt": (
+        "Reply YES to book only, or YES ALERTS to also save your number for "
+        "WhatsApp reminders and missed visit follow-up. STOP opts out.",
+        "صرف بکنگ کے لیے ہاں لکھیں۔ نمبر محفوظ کرنے، یاد دہانی اور چھوٹی ہوئی "
+        "ملاقات کے پیغام کے لیے YES ALERTS لکھیں۔ روکنے کے لیے STOP۔",
+        "Sirf booking ke liye HAAN, number save karne, reminder aur missed "
+        "appointment ke paigham ke liye YES ALERTS likhein. Band karne ke liye STOP.",
+    ),
+    "off": (
+        "Appointment alerts stopped.",
+        "یاد دہانی بند ہو گئی۔",
+        "Alerts band ho gaye.",
+    ),
+    "clarify": (
+        "Please type that to make sure I understood correctly.",
+        "براہ کرم اپنا پیغام لکھ کر بھیجیں۔",
+        "Meherbani kar ke apna paigham type karein.",
+    ),
     "welcome": (
         "Hello! I’m the AI assistant for {business}.",
         "سلام! میں {business} کا اے آئی معاون ہوں۔",

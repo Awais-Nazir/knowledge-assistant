@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     HOSTED_MIN_DENSE_SIMILARITY: float | None = Field(default=None, ge=0, le=1)
     WHATSAPP_APP_SECRET: SecretStr = SecretStr("")
     WHATSAPP_VERIFY_TOKEN: SecretStr = SecretStr("")
+    WHATSAPP_VOICE: bool = False
     WHATSAPP_APP_ID: str = ""
     WHATSAPP_CONFIG_ID: str = ""
     WHATSAPP_TOKEN_KEY: SecretStr = SecretStr("")

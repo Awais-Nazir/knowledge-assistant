@@ -15,7 +15,7 @@ from app.core.database import AsyncSessionLocal, engine
 from app.core.exceptions import AppException
 from app.models.bot import Bot
 from app.services.hosted_chat import SESSION_SECONDS, open_session, public_target
-from app.services.whatsapp import READY, send
+from app.services.whatsapp import READY, opted_out, revoke, send
 from app.services.whatsapp_copy import say
 from app.services.whatsapp_dialog import turn
 from app.services.whatsapp_signup import binding
@@ -54,7 +54,7 @@ async def active_target(db, message):
     return replace(target, whatsapp=True)
 
 
-async def prepare(redis, db, chat, message, target):
+async def prepare(redis, db, chat, message, target, number):
     key = chat + ":state"
     state = json.loads(await redis.get(key) or "{}")
     if (
@@ -72,13 +72,45 @@ async def prepare(redis, db, chat, message, target):
         await redis.set(key, json.dumps(state), ex=SESSION_SECONDS)
     if "answer" in message:
         return state["key"] == message["context"]
+    state["timestamp"] = message["timestamp"]
     await redis.expire(state["key"], SESSION_SECONDS)
     try:
-        answer = await turn(db, target, state, message["sender"], message["text"], chat)
+        text = message["text"]
+        if message.get("audio"):
+            from app.services.voice import transcribe
+            from app.services.whatsapp_dialog import YES
+
+            draft = state.get("draft", {})
+            # Limit transcription cost independently from the chat model budget.
+            budget = chat + ":voice:" + str(int(time.time()) // 3600)
+            count = await redis.incr(budget)
+            if count == 1:
+                await redis.expire(budget, 3700)
+            text = await transcribe(message, number) if count <= 12 else ""
+            word = text.casefold().strip(" .!؟?۔")
+            if opted_out(word):
+                await revoke(db, message)
+                await db.commit()
+                await redis.set(chat + ":stop", int(time.time()), ex=8640000)
+            elif (
+                not text
+                or word in YES
+                or word == "yes alerts"
+                or (draft and not draft.get("fields") and "slots" not in draft)
+            ):
+                text = ""
+            if await redis.exists(chat + ":staff"):
+                return False
+        answer = (
+            await turn(db, target, state, message["sender"], text, chat)
+            if text or not message.get("audio")
+            else say(state, "clarify")
+        )
     except AppException:
         await db.rollback()
         answer = say(state, "wait")
     message.update(answer=answer, context=state["key"])
+    message.pop("audio", None)
     message.pop("text", None)
     async with redis.pipeline(transaction=True) as pipe:
         # An echo may have cleared this draft while the model was running.
@@ -109,9 +141,9 @@ async def handle(redis, chat, message):
         phone, number = await binding(db, target.bot)
         if not number or phone != message["phone"] or str(number.bot) != message["bot"]:
             return
-        if not await prepare(redis, db, chat, message, target) or await redis.exists(
-            chat + ":staff"
-        ):
+        if not await prepare(
+            redis, db, chat, message, target, number
+        ) or await redis.exists(chat + ":staff"):
             return
         current = await active_target(db, message)
         if (
@@ -184,3 +216,127 @@ async def drain():
 @celery_app.task(ignore_result=True)
 def process_inbox():
     asyncio.run(drain())
+
+
+async def deliver(db, redis, key):
+    from datetime import UTC, datetime
+
+    import httpx
+
+    from app.models.hosted import Appointment
+    from app.services.care import due, stamp
+    from app.services.whatsapp import digest, template
+    from app.services.whatsapp_signup import cipher
+
+    slot = await db.scalar(
+        select(Appointment)
+        .where(Appointment.id == key)
+        .with_for_update(skip_locked=True)
+    )
+    if not slot or not slot.care.get("recipient"):
+        return
+    bot = await db.get(Bot, slot.bot_id)
+    info = slot.care
+    prefs = bot.automation
+    kind = due(slot, prefs, datetime.now(UTC))
+    if (
+        not kind
+        or str(bot.whatsapp_revision) != info["revision"]
+        or not bot.whatsapp_phone_id
+    ):
+        return
+    phone = bot.whatsapp_phone_id
+    target = await active_target(
+        db, dict(bot=str(bot.public_id), phone=phone, revision=info["revision"])
+    )
+    if not target or target.bot.id != bot.id:
+        return
+    linked, number = await binding(db, bot)
+    if not number or linked != phone or number.bot != bot.public_id:
+        return
+    sender = cipher().decrypt(info["recipient"].encode()).decode()
+    chat = info["chat"]
+    if chat != "folio:wa:" + digest(f"{phone}:{bot.public_id}:{sender}"):
+        return
+    if int(await redis.get(chat + ":stop") or 0) >= info[
+        "consent"
+    ] or await redis.exists(chat + ":staff", chat + ":queue"):
+        return
+    attempts = info.get(kind, {}).get("attempts", 0) + 1
+    # Suppress replay if the worker dies after provider acceptance but before commit.
+    guard = f"folio:wa:delivery:{key}:{kind}:{attempts}"
+    if not await redis.set(guard, 1, nx=True, ex=8640000):
+        return
+    record = dict(attempts=attempts, closed=True)
+    try:
+        ok = await template(
+            phone,
+            number,
+            sender,
+            prefs[kind],
+            prefs["locale"],
+            stamp(slot.starts_at, prefs["zone"]),
+            info["code"],
+        )
+    except (httpx.HTTPError, ValueError) as exc:
+        ok = False
+        if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout) or (
+            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+        ):
+            record.update(closed=attempts >= 5, retry=time.time() + 60 * 2**attempts)
+    slot.care = {**info, kind: {**record, "accepted": ok}}
+    await db.commit()
+    if not ok:
+        await redis.set("folio:wa:issue:" + str(bot.public_id), 1, ex=3600)
+
+
+async def sweep():
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.hosted import Appointment
+
+    now = datetime.now(UTC)
+
+    try:
+        async with (
+            Redis.from_url(settings.REDIS_URL, decode_responses=True) as redis,
+            AsyncSessionLocal() as db,
+        ):
+            keys = list(
+                await db.scalars(
+                    select(Appointment.id).where(
+                        Appointment.care["recipient"].astext.is_not(None),
+                        Appointment.starts_at.between(
+                            now - timedelta(days=7), now + timedelta(days=7)
+                        ),
+                        (
+                            (Appointment.starts_at > now)
+                            & Appointment.care["reminder"][
+                                "closed"
+                            ].astext.is_distinct_from("true")
+                        )
+                        | (
+                            (Appointment.care["attendance"].astext == "missed")
+                            & Appointment.care["missed"][
+                                "closed"
+                            ].astext.is_distinct_from("true")
+                        ),
+                    )
+                )
+            )
+            await db.rollback()
+            for key in keys:
+                try:
+                    async with db.begin():
+                        await deliver(db, redis, key)
+                except Exception as exc:
+                    logger.warning(
+                        "Appointment delivery failed (%s)", type(exc).__name__
+                    )
+    finally:
+        await engine.dispose()
+
+
+@celery_app.task(ignore_result=True)
+def appointment_care():
+    asyncio.run(sweep())

@@ -2,7 +2,6 @@
 
 import re
 from contextlib import aclosing
-from zoneinfo import ZoneInfo
 
 from fastapi import BackgroundTasks
 from pydantic import EmailStr, TypeAdapter, ValidationError
@@ -12,7 +11,9 @@ from app.api.routers.hosted import Question, reply_events
 from app.core.exceptions import AppException
 from app.core.plans import MAX_QUESTION_LENGTH
 from app.services.appointments import Booking, availability, reserve
+from app.services.care import commands, details, manage, stamp
 from app.services.hosted_chat import public_profile
+from app.services.whatsapp import opted_out
 from app.services.whatsapp_copy import language, say
 
 YES = {
@@ -38,10 +39,6 @@ CALL = re.compile(
     r"\b(call ?back|call|human|agent|representative|"
     r"کال|نمائندہ|رابطہ کریں|rabta karein)\b"
 )
-
-
-def stamp(dt):
-    return dt.astimezone(ZoneInfo("Asia/Karachi")).strftime("%d %b %Y, %I:%M %p PKT")
 
 
 def menu(state, profile):
@@ -71,7 +68,13 @@ async def offer(db, target, state, profile):
     state["draft"] = {
         "kind": "book",
         "start": 0,
-        "slots": [{"id": str(s["id"]), "label": stamp(s["starts_at"])} for s in slots],
+        "slots": [
+            {
+                "id": str(s["id"]),
+                "label": stamp(s["starts_at"], state.get("zone", "Asia/Karachi")),
+            }
+            for s in slots
+        ],
     }
     return slot_prompt(state)
 
@@ -106,6 +109,8 @@ def prompt(state):
         summary = say(state, "lead", days=draft["days"])
         if draft["phone"]:
             summary += "\n" + say(state, "number")
+    if draft.get("alerts"):
+        return summary + "\n" + say(state, "opt")
     return summary + "\n" + say(state, "confirm")
 
 
@@ -142,11 +147,21 @@ async def turn(db, target, state, sender, text, client):
         state["lang"] = language(text, state.get("lang", 0))
     if not text or len(text) > MAX_QUESTION_LENGTH or "\x00" in text:
         return say(state, "text")
+    settings = getattr(target.bot, "automation", None) or {}
+    state["zone"] = settings.get("zone", "Asia/Karachi")
+
+    if opted_out(word):
+        state.pop("draft", None)
+        return say(state, "off")
+    if db is not None and word not in NO and (not draft or word not in CANCEL):
+        result = await manage(db, target, state, client, word, profile)
+        if result is not None:
+            return result
     if word in CANCEL or (draft and not draft.get("fields") and word in NO):
         state.pop("draft", None)
         return say(state, "cancel") + "\n" + menu(state, profile)
     if draft:
-        if draft["kind"] == "lead" and (
+        if draft.get("kind") == "lead" and (
             not profile["capture_leads"]
             or draft["revision"] != profile["lead_form"]["revision"]
         ):
@@ -165,11 +180,26 @@ async def turn(db, target, state, sender, text, client):
             draft.update(
                 slot=slot["id"], label=slot["label"], fields=["name", "email", "topic"]
             )
+            if draft.get("action"):
+                draft["fields"] = []
+                draft["summary"] = (
+                    draft["old"] + " → " + draft["label"] + "\n" + say(state, "confirm")
+                )
+                return draft["summary"]
+            if settings.get("reminder") or settings.get("missed"):
+                from app.services.whatsapp_signup import cipher
+
+                try:
+                    cipher()
+                    draft["alerts"] = True
+                except ValueError:
+                    pass
             return prompt(state)
         if draft["fields"]:
             ok = collect(draft, text)
             return ("" if ok else say(state, "retry") + "\n") + prompt(state)
-        if word not in YES:
+        consent = draft.get("alerts") and word == "yes alerts"
+        if word not in YES and not consent:
             return prompt(state)
         try:
             if draft["kind"] == "book":
@@ -181,9 +211,19 @@ async def turn(db, target, state, sender, text, client):
                     topic=draft["topic"],
                 )
                 tasks = BackgroundTasks()
-                result = await reserve(db, target, data, client, tasks)
+                info = (
+                    details(target, state, sender, client, consent)
+                    if db is not None
+                    else {}
+                )
+                result = await reserve(db, target, data, client, tasks, care=info)
                 await tasks()
-                response = say(state, "booked") + " · " + stamp(result["starts_at"])
+                response = (
+                    say(state, "booked")
+                    + " · "
+                    + stamp(result["starts_at"], state["zone"])
+                    + commands(info.get("code", ""))
+                )
                 state["booked"] = True
             else:
                 lead = LeadInput(

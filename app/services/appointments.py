@@ -67,6 +67,7 @@ async def reserve(
     data: Booking,
     client: str,
     tasks: BackgroundTasks,
+    care=None,
 ):
     await rate_limit("folio:booking", f"{target.bot.id}:{client}", 5, 3600)
     key = target.session_key(data.session)
@@ -95,6 +96,7 @@ async def reserve(
             )
         slot.name, slot.email, slot.topic = data.name, data.email, data.topic
         slot.session_key, slot.channel = key, target.surface
+        slot.care = care or {}
         start = slot.starts_at
         await db.commit()
         if email_ready():

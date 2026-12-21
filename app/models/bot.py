@@ -41,6 +41,7 @@ class Bot(UUIDMixin, TimestampMixin, Base):
     lead_capture_enabled: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false")
     )
+    automation: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     lead_form: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     handoff_contacts: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     greeting: Mapped[str | None] = mapped_column(Text)

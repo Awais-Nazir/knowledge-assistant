@@ -94,6 +94,7 @@ class VisitorLead(UUIDMixin, Base):
 
 
 class Appointment(UUIDMixin, Base):
+    care: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     __tablename__ = "appointments"
     __table_args__ = (
         Index("ix_appointments_bot_start", "bot_id", "starts_at", unique=True),

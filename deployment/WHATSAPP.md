@@ -1,7 +1,7 @@
 # WhatsApp AI receptionist
 
-This release handles inbound text messages through Meta WhatsApp Cloud API.
-It needs PostgreSQL migration f03520261222, Redis and the existing Celery worker with Beat.
+This release handles inbound text and optional voice messages through Meta WhatsApp Cloud API.
+It needs PostgreSQL migration f03620261223, Redis and the existing Celery worker with Beat.
 Without a provisioned number the owner can view setup and examples but cannot send messages.
 
 ## Self-service setup for Saswares
@@ -59,13 +59,34 @@ WHATSAPP_NUMBERS='{"123456789012345":{"bot":"00000000-0000-4000-8000-00000000000
 ## Expected behavior
 
 - Answers use the existing public retrieval scope, grounding, AI budget and plan limits. A contact number is never prepended to the AI query. Owner-defined field labels and choices keep their original wording.
-- Appointment times use Pakistan time. Choose a number, enter a name, valid email and topic, then confirm. A selected slot is not held. A competing reservation refreshes availability. One booking per conversation. CANCEL discards an unfinished flow and does not cancel an existing appointment.
+- Chat times default to Asia/Karachi and include the offset. Choose a number, enter a name, valid email and topic, then confirm. A selected slot is not held. A competing reservation refreshes availability. One booking per conversation. CANCEL discards an unfinished flow. Outside a draft it asks before cancelling a booking.
 - CALL asks only for required form fields, plus email when phone capture is hidden. It uses the sender number when phone capture is permitted. The customer must confirm the data and retention window before the inquiry is saved. A second submission within the same chat updates that chat's inquiry.
-- Text only. There are no outbound campaigns, template reminders, voice transcription or live staff chat. Respond only to recent inbound messages. Keep the number separate from other autoresponders.
+- Free-form replies are limited to the inbound 24-hour service window. All scheduled reminders and missed visits use templates. Keep the number separate from other autoresponders.
 - Queue entries expire after 30 minutes without new messages. Session drafts expire after 30 minutes of inactivity. Deduplication keys contain keyed hashes and expire in 48 hours. Protect Redis and its backups as personal data. The normal public question, lead and appointment retention rules apply to saved records.
 - Beat checks the inbox every three seconds when the app secret is configured. Confirm that the worker consumes the task and Redis is reachable. Delivery failures set a one-hour warning. Transient failures retry up to five total attempts. A network timeout after Meta accepted a message can produce a duplicate reply. Requests are confirmed by the database before a success reply is attempted.
 - To stop, use **Pause replies**. Pausing the public chat also stops answers. Revoke credentials in Meta and remove the mapping from API and worker when disconnecting permanently. Keep the additive migration if rolling back application code so WhatsApp attribution is preserved.
 
 ## Testing
 
-Use an isolated database and Redis instance. Apply migrations and set FOLIO_TEST_DATABASE_URL and FOLIO_TEST_REDIS_URL to those same instances. Run `python -m pytest tests/test_whatsapp.py tests/test_hosted_chat.py -k whatsapp`. The tests stub model responses and Meta transport. They do not send customer messages.
+Use an isolated database and Redis instance. Apply migrations and set FOLIO_TEST_DATABASE_URL and FOLIO_TEST_REDIS_URL to those same instances. Run `python -m pytest tests/test_whatsapp.py tests/test_voice.py tests/test_hosted_chat.py`. The tests stub model responses and Meta transport. They do not send customer messages.
+
+## Appointment automation
+
+Release paths are apps/api and apps/web. Apply Alembic through f03620261223 before starting API, worker and Beat. Keep WHATSAPP_TOKEN_KEY stable and shared across them, including for manually provisioned numbers. Use a Fernet key. Keep Redis private and persistent. The worker checks for due appointments every minute when WHATSAPP_APP_SECRET is set.
+
+In Appointments → WhatsApp reminders, enter the IANA chat zone, lead time (1–168 hours, default 24), exact approved Meta language code and approved template names for this WABA. Blank disables each template. Use two positional body variables, local date/time with offset then booking code. No header or button variables. Example bodies for submission to Meta follow.
+
+- Your visit is scheduled for {{1}}. Your code is {{2}}. Reply CONFIRM, CANCEL or RESCHEDULE followed by your code. Reply STOP to end alerts.
+- We missed you at {{1}}. Reply REBOOK {{2}} to choose a new time. Reply STOP to end alerts.
+
+Bookings made in WhatsApp receive an immediate confirmation in chat. YES ALERTS during the final booking prompt permits storing the encrypted number for alerts. Plain YES only books. Existing appointments and website bookings do not acquire WhatsApp consent. STOP removes recipients on existing bookings. Connection changes invalidate old automation and management commands. Use the schedule for manual contact after reconnecting. A visitor chooses a numbered time and confirms changes in writing. The previous slot reopens after a move or cancellation. Owner deletion remains manual and sends no message.
+
+The scheduler skips reminders booked within the lead time. It checks live availability of the channel, staff pause and pending messages. A row lock and per-attempt Redis key suppress concurrent and repeated sends. Connect failures and rate limits back off up to five attempts. An uncertain send is suppressed to avoid duplicate templates. A crash between claiming and sending can lose that alert. Review WhatsApp delivery warnings and provider receipts. API acceptance does not prove delivery.
+
+Mark attendance after the 30-minute visit. A no-show can trigger a message at the next sweep. Corrections cannot recall a sent message. Attendance is attended divided by all marked visits in the retained seven-day history. Recovered bookings count retained replacement reservations made using REBOOK, including future visits. These are operational counts, not lifetime totals.
+
+## Voice
+
+Set WHATSAPP_VOICE=true and OPENAI_API_KEY on the API and worker only after assessing provider data terms, informing visitors and setting spending limits. Default off. Short Ogg Opus voice notes only, up to 2 MiB and 12 attempts per sender per UTC hour. The worker requests phone-scoped media metadata and downloads only from the allowed HTTPS Meta host without redirects. Audio stays in memory. No local audio file or dedicated transcript store is created. The existing chat, question, lead and appointment retention rules apply to text used by those flows. Provider retention is separate. Unsupported or uncertain speech requests typed clarification. Final consent and appointment changes require typed confirmation. Staff echoes never enter transcription.
+
+Provider references include [Meta media retrieval](https://www.postman.com/meta/whatsapp-business-platform/request/ptjyi84/retrieve-media-url), [WhatsApp messaging policy](https://business.whatsapp.com/policy) and [OpenAI audio transcription](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create).

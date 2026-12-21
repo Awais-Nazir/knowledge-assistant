@@ -21,6 +21,8 @@ from app.services.whatsapp import (
     enqueue,
     inbound,
     numbers,
+    opted_out,
+    revoke,
     signed,
 )
 from app.services.whatsapp_signup import (
@@ -147,6 +149,8 @@ async def receive(request: Request, db: Database):
                     if message.get("echo"):
                         await enqueue(redis, message)
                         continue
+                    if opted_out(message["text"]):
+                        await revoke(db, message)
                     revision = await db.scalar(
                         select(Bot.whatsapp_revision).where(
                             Bot.public_id == uuid.UUID(message["bot"]),
@@ -243,6 +247,7 @@ async def status(db, bot, display=None):
                 ]
             issue = issue or bool(await redis.exists(f"folio:wa:issue:{bot.public_id}"))
     return {
+        "voice": bool(settings.WHATSAPP_VOICE and settings.OPENAI_API_KEY),
         "paused": await public_bots_paused(db),
         "number": display or (link.display if link else None),
         "signup": options() if link or not phone else None,

@@ -104,12 +104,27 @@ def inbound(data, configured):
                     if msg.get("type") == "text"
                     else ""
                 )
+                audio = msg.get("audio") or {}
+                media = (
+                    audio.get("id")
+                    if isinstance(audio, dict)
+                    and audio.get("voice") is True
+                    and msg.get("type") == "audio"
+                    and not echo
+                    else None
+                )
                 if isinstance(text, str):
                     yield {
                         "phone": phone,
                         "bot": str(configured[phone].bot),
                         "sender": sender,
                         "text": text[:501],
+                        **(
+                            {"audio": media}
+                            if isinstance(media, str)
+                            and re.fullmatch("[0-9]{5,32}", media)
+                            else {}
+                        ),
                         "echo": echo,
                         "timestamp": int(timestamp),
                         "id": mid,
@@ -180,10 +195,65 @@ return 1
 """
 
 
+STOP = {
+    "stop",
+    "unsubscribe",
+    "band karo",
+    "روکیں",
+    "بس",
+    "رکیں",
+    "stop reminders",
+    "stop alerts",
+    "opt out",
+}
+
+
+def opted_out(text):
+    return text.casefold().strip(" .!؟?۔") in STOP
+
+
+async def revoke(db, message):
+    from sqlalchemy import select
+
+    from app.models.bot import Bot
+    from app.models.hosted import Appointment
+
+    chat = "folio:wa:" + digest(
+        f"{message['phone']}:{message['bot']}:{message['sender']}"
+    )
+    rows = await db.scalars(
+        select(Appointment)
+        .where(
+            Appointment.bot_id
+            == select(Bot.id)
+            .where(Bot.public_id == UUID(message["bot"]))
+            .scalar_subquery(),
+            Appointment.care["chat"].astext == chat,
+            Appointment.care["recipient"].astext.is_not(None),
+        )
+        .order_by(Appointment.id)
+        .with_for_update()
+    )
+    for row in rows:
+        if row.care["consent"] <= message["timestamp"]:
+            row.care = {
+                k: v for k, v in row.care.items() if k not in ("recipient", "consent")
+            }
+    await db.flush()
+
+
 async def enqueue(redis, message):
     phone = message["phone"]
     chat = "folio:wa:" + digest(f"{phone}:{message['bot']}:{message['sender']}")
     key = "folio:wa:seen:" + digest(phone + ":" + message["id"])
+    if not message.get("echo") and opted_out(message["text"]):
+        await redis.eval(
+            """if tonumber(redis.call('GET',KEYS[1]) or 0)<tonumber(ARGV[1]) then
+        redis.call('SET',KEYS[1],ARGV[1],'EX',8640000) end""",
+            1,
+            chat + ":stop",
+            message["timestamp"],
+        )
     if message.get("echo"):
         # Never feed a staff message to the model. Deduplicate retransmissions.
         return await redis.eval(
@@ -220,3 +290,30 @@ async def enqueue(redis, message):
         time.time(),
         chat,
     )
+
+
+async def template(phone, number, sender, name, locale, label, code):
+    async with httpx.AsyncClient(timeout=8) as client:
+        response = await client.post(
+            graph(phone) + "/messages",
+            headers=headers(number),
+            json={
+                "messaging_product": "whatsapp",
+                "to": sender,
+                "type": "template",
+                "template": {
+                    "name": name,
+                    "language": {"code": locale},
+                    "components": [
+                        {
+                            "type": "body",
+                            "parameters": [
+                                {"type": "text", "text": s} for s in (label, code)
+                            ],
+                        }
+                    ],
+                },
+            },
+        )
+        response.raise_for_status()
+        return bool(response.json().get("messages"))
