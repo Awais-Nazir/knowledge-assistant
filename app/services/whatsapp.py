@@ -1,4 +1,4 @@
-"""Meta Cloud API transport. Only operators can bind numbers to workspaces."""
+"""Meta Cloud API transport."""
 
 import hashlib
 import hmac
@@ -14,6 +14,9 @@ from app.core.config import settings
 
 
 class Number(BaseModel):
+    linked_at: int = 0
+    waba: str | None = None
+    display: str = ""
     bot: UUID
     token: SecretStr
 
@@ -55,17 +58,34 @@ def inbound(data, configured):
         return
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
-            if change.get("field") != "messages":
+            field = change.get("field")
+            if field not in ("messages", "smb_message_echoes"):
                 continue
             value = change["value"]
             phone = value.get("metadata", {}).get("phone_number_id")
             if phone not in configured:
                 continue
-            for status in value.get("statuses", []):
+            number = configured[phone]
+            if number.waba and entry.get("id") != number.waba:
+                continue
+            echo = field == "smb_message_echoes"
+            for status in [] if echo else value.get("statuses", []):
                 if status.get("status") == "failed":
                     yield {"failed": True, "bot": str(configured[phone].bot)}
-            for msg in value.get("messages", []):
-                sender = msg.get("from", "")
+            for msg in value.get("message_echoes" if echo else "messages", []):
+                sender = msg.get("to" if echo else "from", "")
+                own = re.sub(
+                    "[^0-9]",
+                    "",
+                    number.display
+                    or value.get("metadata", {}).get("display_phone_number", ""),
+                )
+                if (
+                    sender == own
+                    or msg.get("is_echo")
+                    or (not echo and msg.get("to") and own and msg["to"] != own)
+                ):
+                    continue
                 mid = msg.get("id")
                 timestamp = str(msg.get("timestamp", ""))
                 if not (
@@ -74,6 +94,8 @@ def inbound(data, configured):
                     and re.fullmatch("[1-9][0-9]{7,14}", sender)
                     and re.fullmatch("[0-9]{10}", timestamp)
                 ):
+                    continue
+                if int(timestamp) < number.linked_at:
                     continue
                 if not -300 <= time.time() - int(timestamp) < 86400:
                     continue
@@ -88,6 +110,7 @@ def inbound(data, configured):
                         "bot": str(configured[phone].bot),
                         "sender": sender,
                         "text": text[:501],
+                        "echo": echo,
                         "timestamp": int(timestamp),
                         "id": mid,
                     }
@@ -144,6 +167,10 @@ READY = "folio:wa:ready"
 # Atomically queue each Meta ID once. No raw contacts in keys or task arguments.
 QUEUE = """
 if redis.call('EXISTS',KEYS[1])==1 then return 0 end
+if redis.call('EXISTS',KEYS[4])==1 then
+ redis.call('SET',KEYS[1],1,'EX',172800)
+ return 0
+end
 if redis.call('LLEN',KEYS[2])>=30 then return -1 end
 redis.call('SET',KEYS[1],1,'EX',172800)
 redis.call('RPUSH',KEYS[2],ARGV[1])
@@ -157,6 +184,39 @@ async def enqueue(redis, message):
     phone = message["phone"]
     chat = "folio:wa:" + digest(f"{phone}:{message['bot']}:{message['sender']}")
     key = "folio:wa:seen:" + digest(phone + ":" + message["id"])
+    if message.get("echo"):
+        # Never feed a staff message to the model. Deduplicate retransmissions.
+        return await redis.eval(
+            """
+        if not redis.call('SET',KEYS[1],1,'NX','EX',172800) then return 0 end
+        redis.call('SET',KEYS[2],1,'EX',1800)
+        redis.call('DEL',KEYS[3])
+        redis.call('LPUSH',KEYS[4],ARGV[1])
+        redis.call('LTRIM',KEYS[4],0,19)
+        redis.call('EXPIRE',KEYS[4],1800)
+        return 1
+        """,
+            4,
+            key,
+            chat + ":staff",
+            chat + ":state",
+            "folio:wa:staff:" + message["bot"],
+            json.dumps(
+                dict(
+                    contact=message["sender"][-4:],
+                    body=message["text"] or "[Attachment]",
+                    timestamp=message["timestamp"],
+                )
+            ),
+        )
     return await redis.eval(
-        QUEUE, 3, key, chat + ":queue", READY, json.dumps(message), time.time(), chat
+        QUEUE,
+        4,
+        key,
+        chat + ":queue",
+        READY,
+        chat + ":staff",
+        json.dumps(message),
+        time.time(),
+        chat,
     )

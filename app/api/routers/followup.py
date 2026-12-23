@@ -15,7 +15,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import delete, func, select
+from sqlalchemy import Text, cast, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,7 +27,8 @@ from app.core.exceptions import AppException
 from app.core.plans import account_plan
 from app.core.rate_limit import rate_limit
 from app.models.business import BusinessProfile
-from app.models.hosted import VisitorLead, VisitorQuestion
+from app.models.document import Document, DocumentStatus
+from app.models.hosted import Appointment, VisitorLead, VisitorQuestion
 from app.models.user import User
 from app.rag.hosted_answer import PRIVATE_QUESTION
 from app.services.hosted_chat import (
@@ -45,6 +46,8 @@ Owner = Annotated[User, Depends(get_current_active_user)]
 class FollowupSettings(BaseModel):
     capture_leads: StrictBool
     show_contacts: StrictBool
+    contact_preview: dict[str, str] | None = None
+    public_fields: list[Literal["email", "phone", "whatsapp"]] | None = None
     lead_form: LeadForm | None = None
 
 
@@ -74,8 +77,12 @@ async def save_followup(data: FollowupSettings, db: DB, owner: Owner):
                 "phone": profile.phone,
                 "whatsapp": profile.whatsapp,
             }.items()
-            if value
+            if value and (data.public_fields is None or key in data.public_fields)
         }
+        if data.contact_preview is not None and contacts != data.contact_preview:
+            raise AppException(
+                "Contact details changed. Reload and review before publishing.", 409
+            )
         if not contacts:
             raise AppException("Add a business email or phone number first.", 422)
     if data.lead_form is not None:
@@ -257,44 +264,122 @@ async def mark_question(
     return {"needs_follow_up": row.needs_follow_up}
 
 
+def lead_query(bot_id, q="", channel="all", status="all"):
+    lead = VisitorLead
+    query = select(lead).where(lead.bot_id == bot_id, lead.expiry() > datetime.now(UTC))
+    if q.strip():
+        query = query.where(
+            or_(
+                *(
+                    col.icontains(q.strip(), autoescape=True)
+                    for col in (
+                        lead.name,
+                        lead.email,
+                        lead.phone,
+                        lead.message,
+                        cast(lead.answers, Text),
+                        lead.owner_note,
+                    )
+                )
+            )
+        )
+    if channel != "all":
+        query = query.where(
+            lead.source_channel.is_(None)
+            if channel == "unknown"
+            else lead.source_channel == channel
+        )
+    if status in ("pending", "handled"):
+        query = query.where(lead.needs_follow_up.is_(status == "pending"))
+    elif status == "due":
+        query = query.where(lead.needs_follow_up, lead.remind_at <= datetime.now(UTC))
+    elif status != "all":
+        query = query.where(lead.followup_stage == status)
+    return query
+
+
+def lead_dict(row):
+    return {
+        "expires_at": row.expires_at or row.created_at + timedelta(days=7),
+        "stage": row.followup_stage or ("new" if row.needs_follow_up else "resolved"),
+        **{
+            key: getattr(row, key)
+            for key in (
+                "id",
+                "name",
+                "email",
+                "phone",
+                "message",
+                "created_at",
+                "needs_follow_up",
+                "consented_at",
+                "source_channel",
+                "source_origin",
+                "answers",
+                "owner_note",
+                "remind_at",
+            )
+        },
+    }
+
+
 @router.get("/bot/leads")
-async def read_leads(db: DB, owner: Owner):
+async def read_leads(db: DB, owner: Owner, status: str = "all"):
     bot = await owner_bot(db, owner)
     rows = await db.scalars(
-        select(VisitorLead)
-        .where(
-            VisitorLead.bot_id == bot.id,
-            VisitorLead.expiry() > datetime.now(UTC),
-        )
-        .order_by(VisitorLead.created_at.desc())
+        lead_query(bot.id, status=status)
+        .order_by(VisitorLead.created_at.desc(), VisitorLead.id.desc())
         .limit(100)
     )
-    return [
-        {
-            "expires_at": row.expires_at or row.created_at + timedelta(days=7),
-            **{
-                key: getattr(row, key)
-                for key in (
-                    "id",
-                    "name",
-                    "email",
-                    "phone",
-                    "message",
-                    "created_at",
-                    "needs_follow_up",
-                    "consented_at",
-                    "source_channel",
-                    "source_origin",
-                    "answers",
-                )
-            },
-        }
-        for row in rows
-    ]
+    return [lead_dict(row) for row in rows]
+
+
+@router.get("/bot/inbox")
+async def inbox(
+    db: DB,
+    owner: Owner,
+    q: Annotated[str, Query(max_length=240)] = "",
+    channel: str = "all",
+    status: str = "all",
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    bot = await owner_bot(db, owner)
+    base = lead_query(bot.id, q, channel).subquery()
+    total, pending, due = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(base.c.needs_follow_up),
+                func.count().filter(
+                    base.c.needs_follow_up, base.c.remind_at <= datetime.now(UTC)
+                ),
+            ).select_from(base)
+        )
+    ).one()
+    query = lead_query(bot.id, q, channel, status)
+    matched = await db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = await db.scalars(
+        query.order_by(VisitorLead.created_at.desc(), VisitorLead.id.desc())
+        .offset(offset)
+        .limit(25)
+    )
+    return {
+        "items": [lead_dict(row) for row in rows],
+        "total": total,
+        "pending": pending,
+        "due": due,
+        "matched": matched,
+    }
+
+
+class LeadUpdate(FollowupState):
+    stage: Literal["new", "contacted", "waiting", "resolved", "closed"] | None = None
+    owner_note: str | None = Field(None, max_length=1000)
+    remind_at: datetime | None = None
 
 
 @router.put("/bot/leads/{lead_id}/follow-up")
-async def mark_lead(lead_id: uuid.UUID, data: FollowupState, db: DB, owner: Owner):
+async def mark_lead(lead_id: uuid.UUID, data: LeadUpdate, db: DB, owner: Owner):
     bot = await owner_bot(db, owner)
     row = await db.scalar(
         select(VisitorLead)
@@ -307,7 +392,23 @@ async def mark_lead(lead_id: uuid.UUID, data: FollowupState, db: DB, owner: Owne
     )
     if row is None:
         raise AppException("Callback request not found.", 404)
-    row.needs_follow_up = data.needs_follow_up
+    row.followup_stage = data.stage or ("new" if data.needs_follow_up else "resolved")
+    row.needs_follow_up = row.followup_stage not in ("resolved", "closed")
+    if "owner_note" in data.model_fields_set:
+        row.owner_note = data.owner_note
+    if "remind_at" in data.model_fields_set:
+        if data.remind_at and (
+            not data.remind_at.tzinfo
+            or not datetime.now(UTC)
+            < data.remind_at
+            < (row.expires_at or row.created_at + timedelta(days=7))
+        ):
+            raise AppException(
+                "Choose a future reminder before this inquiry expires.", 422
+            )
+        row.remind_at = data.remind_at
+    if not row.needs_follow_up:
+        row.remind_at = None
     await db.commit()
     return {"needs_follow_up": row.needs_follow_up}
 
@@ -334,7 +435,13 @@ def csv_cell(value):
 
 @router.get("/bot/inquiries.csv")
 async def export_inquiries(
-    db: DB, owner: Owner, scope: Literal["all", "leads"] = Query(default="all")
+    db: DB,
+    owner: Owner,
+    scope: Literal["all", "leads", "questions"] = Query(default="all"),
+    q: str = "",
+    status: str = "all",
+    channel: str = "all",
+    ids: Annotated[list[uuid.UUID] | None, Query()] = None,
 ):
     bot = await owner_bot(db, owner)
     questions = (
@@ -352,15 +459,16 @@ async def export_inquiries(
             )
         )
     )
-    leads = list(
-        await db.scalars(
-            select(VisitorLead)
-            .where(
-                VisitorLead.bot_id == bot.id,
-                VisitorLead.expiry() > datetime.now(UTC),
+    leads = (
+        []
+        if scope == "questions"
+        else list(
+            await db.scalars(
+                lead_query(bot.id, q, channel, status)
+                .where(VisitorLead.id.in_(ids) if ids is not None else True)
+                .order_by(VisitorLead.created_at.desc())
+                .limit(10_001)
             )
-            .order_by(VisitorLead.created_at.desc())
-            .limit(10_001)
         )
     )
     if len(questions) + len(leads) > 10_000:
@@ -454,18 +562,27 @@ async def insights(db: DB, owner: Owner):
         VisitorQuestion.bot_id == bot.id, VisitorQuestion.created_at >= inbox_cutoff()
     )
     total, answered, follow_up, unhelpful = (await db.execute(query)).one()
-    lead_count, pending_leads = (
+    lead_count, pending_leads, reminders_due = (
         await db.execute(
             select(
                 func.count(VisitorLead.id),
                 func.count(VisitorLead.id).filter(
                     VisitorLead.needs_follow_up.is_(True)
                 ),
+                func.count().filter(
+                    VisitorLead.needs_follow_up,
+                    VisitorLead.remind_at <= datetime.now(UTC),
+                ),
             ).where(
                 VisitorLead.bot_id == bot.id, VisitorLead.expiry() > datetime.now(UTC)
             )
         )
     ).one()
+    failed_sources = await db.scalar(
+        select(func.count(Document.id)).where(
+            Document.user_id == owner.id, Document.status == DocumentStatus.FAILED
+        )
+    )
     missing = await db.execute(
         select(
             VisitorQuestion.question,
@@ -481,7 +598,40 @@ async def insights(db: DB, owner: Owner):
         .order_by(func.count().desc())
         .limit(8)
     )
+    channels = await db.execute(
+        select(VisitorLead.source_channel, func.count())
+        .where(VisitorLead.bot_id == bot.id, VisitorLead.expiry() > datetime.now(UTC))
+        .group_by(VisitorLead.source_channel)
+    )
+    upcoming = await db.scalar(
+        select(func.count(Appointment.id)).where(
+            Appointment.bot_id == bot.id,
+            Appointment.email.is_not(None),
+            Appointment.starts_at > datetime.now(UTC),
+            Appointment.outcome.is_distinct_from("cancelled"),
+        )
+    )
+    now = datetime.now(UTC)
+    recent, prior = (
+        await db.execute(
+            select(
+                func.count().filter(
+                    VisitorQuestion.created_at >= now - timedelta(days=3)
+                ),
+                func.count().filter(
+                    VisitorQuestion.created_at < now - timedelta(days=3)
+                ),
+            ).where(
+                VisitorQuestion.bot_id == bot.id,
+                VisitorQuestion.created_at >= now - timedelta(days=6),
+            )
+        )
+    ).one()
     return {
+        "inquiry_channels": {key or "unknown": value for key, value in channels},
+        "upcoming": upcoming,
+        "recent_questions": recent,
+        "prior_questions": prior,
         "window_days": 7,
         "recorded_questions": total,
         "answered": answered,
@@ -489,6 +639,8 @@ async def insights(db: DB, owner: Owner):
         "needs_follow_up": follow_up,
         "unhelpful_feedback": unhelpful,
         "leads": lead_count,
+        "reminders_due": reminders_due,
+        "failed_sources": failed_sources,
         "leads_to_follow_up": pending_leads,
         "unanswered_questions": [{"question": q, "count": n} for q, n in missing],
     }

@@ -29,9 +29,9 @@ COPY = {
         "Darkhwast rok di. Pehli booking barqarar hai.",
     ),
     "slots": (
-        "Reply with a time number (Pakistan time).",
-        "وقت کا نمبر بھیجیں (پاکستانی وقت)۔",
-        "Waqt ka number bhejein (Pakistan time).",
+        "Reply with a time number.",
+        "وقت کا نمبر بھیجیں۔",
+        "Waqt ka number bhejein.",
     ),
     "more": (
         "Type MORE for later times.",

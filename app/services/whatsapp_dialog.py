@@ -40,8 +40,9 @@ CALL = re.compile(
 )
 
 
-def stamp(dt):
-    return dt.astimezone(ZoneInfo("Asia/Karachi")).strftime("%d %b %Y, %I:%M %p PKT")
+def stamp(dt, target):
+    zone = getattr(target.bot, "booking_zone", None) or target.owner.time_zone or "UTC"
+    return dt.astimezone(ZoneInfo(zone)).strftime("%d %b %Y, %I:%M %p %Z (%z)")
 
 
 def menu(state, profile):
@@ -71,7 +72,9 @@ async def offer(db, target, state, profile):
     state["draft"] = {
         "kind": "book",
         "start": 0,
-        "slots": [{"id": str(s["id"]), "label": stamp(s["starts_at"])} for s in slots],
+        "slots": [
+            {"id": str(s["id"]), "label": stamp(s["starts_at"], target)} for s in slots
+        ],
     }
     return slot_prompt(state)
 
@@ -183,7 +186,9 @@ async def turn(db, target, state, sender, text, client):
                 tasks = BackgroundTasks()
                 result = await reserve(db, target, data, client, tasks)
                 await tasks()
-                response = say(state, "booked") + " · " + stamp(result["starts_at"])
+                response = (
+                    say(state, "booked") + " · " + stamp(result["starts_at"], target)
+                )
                 state["booked"] = True
             else:
                 lead = LeadInput(

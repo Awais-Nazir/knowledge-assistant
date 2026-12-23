@@ -11,6 +11,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -80,6 +81,9 @@ class VisitorLead(UUIDMixin, Base):
     phone: Mapped[str | None] = mapped_column(String(32))
     message: Mapped[str | None] = mapped_column(String(500))
     needs_follow_up: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    followup_stage: Mapped[str | None] = mapped_column(String(16))
+    owner_note: Mapped[str | None] = mapped_column(String(1000))
+    remind_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @classmethod
@@ -96,7 +100,13 @@ class VisitorLead(UUIDMixin, Base):
 class Appointment(UUIDMixin, Base):
     __tablename__ = "appointments"
     __table_args__ = (
-        Index("ix_appointments_bot_start", "bot_id", "starts_at", unique=True),
+        Index(
+            "ix_appointments_bot_start",
+            "bot_id",
+            "starts_at",
+            unique=True,
+            postgresql_where=text("outcome IS DISTINCT FROM 'cancelled'"),
+        ),
     )
 
     bot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
@@ -106,4 +116,7 @@ class Appointment(UUIDMixin, Base):
     topic: Mapped[str | None]
     channel: Mapped[str | None]
     session_key: Mapped[str | None] = mapped_column(unique=True)
+    cancellation_reason: Mapped[str | None] = mapped_column(String(1000))
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    owner_note: Mapped[str | None] = mapped_column(String(1000))
     contacted: Mapped[bool] = mapped_column(default=False)

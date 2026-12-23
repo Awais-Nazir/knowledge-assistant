@@ -133,6 +133,7 @@ class HostedTarget:
     alert_email: str
     widget_origin: str | None = None
     whatsapp: bool = False
+    draft_id: uuid.UUID | None = None
 
     @property
     def surface(self) -> str:
@@ -144,6 +145,8 @@ class HostedTarget:
 
     def session_key(self, token: str) -> str:
         namespace = "preview" if self.preview else self.bot.hosted_slug
+        if self.draft_id:
+            namespace = f"draft/{self.draft_id}"
         if self.whatsapp:
             namespace = f"whatsapp/{namespace}/{self.bot.whatsapp_revision}"
         if self.widget_origin:

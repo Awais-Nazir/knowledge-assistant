@@ -49,6 +49,7 @@ class KnowledgeInput(BaseModel):
 
 
 class KnowledgeUpdate(KnowledgeInput):
+    confirm_unpublish: bool = False
     revision: datetime
 
 
@@ -114,6 +115,19 @@ async def edit_knowledge(
     )
     if source is None:
         raise NotFoundError("Knowledge source", source_id)
+    if (
+        bot
+        and not data.confirm_unpublish
+        and await db.scalar(
+            select(BotSource.document_id).where(
+                BotSource.bot_id == bot.id, BotSource.document_id == source.id
+            )
+        )
+    ):
+        raise AppException(
+            "This answer is shared. Create a private replacement first.",
+            409,
+        )
     if source.updated_at != data.revision:
         raise AppException("This answer changed. Reload before editing.", 409)
     if source.status not in (DocumentStatus.READY, DocumentStatus.FAILED):

@@ -12,10 +12,15 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import get_current_active_user
 from app.core.database import get_db
+from app.core.exceptions import AppException
+from app.models.bot import Bot, BotSource
+from app.models.document import Document
 from app.models.user import User
 from app.schemas.common import SuccessResponse
 from app.schemas.document import DocumentListResponse, DocumentResponse
@@ -103,6 +108,37 @@ async def list_documents(
     return await document_service.list_documents(db, current_user, page, page_size)
 
 
+class CategoryUpdate(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+    category: str = Field(max_length=60)
+
+
+@router.put("/category")
+async def categorize(
+    data: CategoryUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    rows = list(
+        await db.scalars(
+            select(Document)
+            .where(Document.user_id == current_user.id, Document.id.in_(data.ids))
+            .order_by(Document.id)
+            .with_for_update()
+        )
+    )
+    if len(rows) != len(set(data.ids)):
+        raise AppException(
+            "One or more sources are unavailable. Refresh your library.", 409
+        )
+    for row in rows:
+        # Organization changes do not invalidate a tested content snapshot.
+        row.category = data.category.strip() or None
+        flag_modified(row, "updated_at")
+    await db.commit()
+    return {"updated": len(rows)}
+
+
 @router.delete(
     "/{document_id}",
     response_model=SuccessResponse,
@@ -112,6 +148,18 @@ async def delete_document(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
+    bot = await db.scalar(
+        select(Bot).where(Bot.user_id == current_user.id).with_for_update()
+    )
+    if bot and await db.scalar(
+        select(BotSource.document_id).where(
+            BotSource.bot_id == bot.id, BotSource.document_id == document_id
+        )
+    ):
+        raise AppException(
+            "Replace or deselect this source in Test & publish first.",
+            409,
+        )
     await document_service.delete(db, current_user, document_id)
     return SuccessResponse(message="Document deleted successfully")
 

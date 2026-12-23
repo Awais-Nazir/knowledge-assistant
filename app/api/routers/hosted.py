@@ -5,6 +5,7 @@ import secrets
 import uuid
 from contextlib import aclosing
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -32,7 +33,7 @@ from app.rag.hosted_answer import (
     answer_hosted,
     contains_contact_details,
 )
-from app.rag.hybrid_retriever import PublishedBotScope
+from app.rag.hybrid_retriever import PrivateDocumentScope, PublishedBotScope
 from app.rag.pipeline import rank_chunks
 from app.services.activation import activation_pending
 from app.services.ai_usage import ai_usage_context
@@ -123,6 +124,11 @@ async def owner_profile(db: AsyncSession, owner: User, bot: Bot) -> dict:
     return {
         **public_profile(bot, owner),
         "source_ids": await ready_sources(db, bot),
+        "draft": bot.source_draft,
+        "history": bot.source_history,
+        "widget_enabled": bot.widget_enabled,
+        "widget_last_seen_at": bot.widget_last_seen_at,
+        "whatsapp_enabled": bool(bot.whatsapp_phone_id and bot.hosted_link_enabled),
         "hosted_slug": bot.hosted_slug,
         "enabled": bot.is_enabled and bot.hosted_link_enabled,
         "paused": await public_bots_paused(db),
@@ -144,6 +150,8 @@ async def save_settings(data: BotSettings, db: Database, owner: Owner):
         raise AppException("Settings changed. Reload this page and try again.", 409)
     current_ids = set(await ready_sources(db, bot))
     new_ids = set(data.source_ids)
+    if current_ids != new_ids and (bot.widget_enabled or bot.hosted_link_enabled):
+        raise AppException("Use a tested draft to change live sources.", 409)
     if new_ids - current_ids and not data.confirm_public:
         raise AppException(
             "Confirm that visitors may see excerpts from the selected files.", 422
@@ -219,17 +227,181 @@ async def reset_hosted_link(data: HostedLink, db: Database, owner: Owner):
     return result
 
 
-async def preview_target(db: AsyncSession, owner: User) -> HostedTarget:
+class DraftVersion(BaseModel):
+    revision: uuid.UUID
+    draft_id: uuid.UUID | None = None
+
+
+class DraftSelection(DraftVersion):
+    source_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+
+
+class PreviewRequest(BaseModel):
+    draft_id: uuid.UUID | None = None
+
+
+class PreviewQuestion(Question):
+    draft_id: uuid.UUID | None = None
+
+
+async def source_snapshot(db, owner, ids, lock=True):
+    query = (
+        select(Document.id, Document.updated_at)
+        .where(
+            Document.user_id == owner.id,
+            Document.id.in_(ids),
+            Document.status == DocumentStatus.READY,
+        )
+        .order_by(Document.id)
+    )
+    if lock:
+        query = query.with_for_update(read=True)
+    rows = (await db.execute(query)).all()
+    if not rows or len(rows) != len(set(ids)):
+        raise AppException(
+            "A selected source is missing or not ready. Review the selection.", 409
+        )
+    return {str(key): stamp.isoformat() for key, stamp in rows}
+
+
+def check_version(bot, data):
+    current = (bot.source_draft or {}).get("id")
+    if bot.publication_revision != data.revision or current != (
+        str(data.draft_id) if data.draft_id else None
+    ):
+        raise AppException(
+            "The selection changed in another session. Reload before continuing.", 409
+        )
+
+
+async def checked_draft(db, bot, owner, draft_id, lock=True):
+    draft = bot.source_draft
+    if (
+        not draft
+        or draft["id"] != str(draft_id)
+        or draft["base"] != str(bot.publication_revision)
+    ):
+        raise AppException(
+            "The draft changed. Save a new selection and test it again.", 409
+        )
+    ids = [uuid.UUID(value) for value in draft["sources"]]
+    if await source_snapshot(db, owner, ids, lock) != draft["sources"]:
+        raise AppException(
+            "Source contents changed. Save and test the draft again.", 409
+        )
+    return ids
+
+
+@owner_router.put("/draft")
+async def save_draft(data: DraftSelection, db: Database, owner: Owner):
+    bot = await owner_bot(db, owner, lock=True)
+    check_version(bot, data)
+    bot.source_draft = {
+        "id": str(uuid.uuid4()),
+        "base": str(data.revision),
+        "tested": False,
+        "sources": await source_snapshot(db, owner, data.source_ids),
+    }
+    await db.flush()
+    result = await owner_profile(db, owner, bot)
+    await db.commit()
+    return result
+
+
+@owner_router.post("/draft/discard")
+async def discard_draft(data: DraftVersion, db: Database, owner: Owner):
+    bot = await owner_bot(db, owner, lock=True)
+    check_version(bot, data)
+    bot.source_draft = None
+    await db.flush()
+    result = await owner_profile(db, owner, bot)
+    await db.commit()
+    return result
+
+
+async def archive_sources(db, bot, owner):
+    previous = await ready_sources(db, bot)
+    if previous:
+        snapshot = {
+            "id": str(bot.publication_revision),
+            "replaced_at": datetime.now(UTC).isoformat(),
+            "sources": await source_snapshot(db, owner, previous),
+        }
+        bot.source_history = [snapshot, *bot.source_history][:10]
+    await db.execute(delete(BotSource).where(BotSource.bot_id == bot.id))
+
+
+class PauseSources(DraftVersion):
+    confirm_pause: bool
+
+
+@owner_router.post("/draft/pause")
+async def pause_sources(data: PauseSources, db: Database, owner: Owner):
+    if not data.confirm_pause:
+        raise AppException("Confirm that all visitor channels will pause.", 422)
+    bot = await owner_bot(db, owner, lock=True)
+    check_version(bot, data)
+    await archive_sources(db, bot, owner)
+    bot.hosted_link_enabled = False
+    bot.widget_enabled = False
+    bot.source_draft = None
+    bot.publication_revision = uuid.uuid4()
+    await db.execute(
+        update(BusinessProfile)
+        .where(BusinessProfile.user_id == owner.id)
+        .values(tested_revision=None)
+    )
+    await db.flush()
+    result = await owner_profile(db, owner, bot)
+    await db.commit()
+    return result
+
+
+@owner_router.post("/draft/apply")
+async def apply_draft(data: DraftVersion, db: Database, owner: Owner):
+    bot = await owner_bot(db, owner, lock=True)
+    check_version(bot, data)
+    ids = await checked_draft(db, bot, owner, data.draft_id)
+    if not bot.source_draft["tested"]:
+        raise AppException("Get a supported answer in the draft preview first.", 422)
+    if bot.widget_enabled or bot.hosted_link_enabled:
+        await verify_publisher(owner)
+    await archive_sources(db, bot, owner)
+    db.add_all(
+        BotSource(bot_id=bot.id, user_id=owner.id, document_id=key) for key in ids
+    )
+    bot.source_draft = None
+    bot.publication_revision = uuid.uuid4()
+    await db.execute(
+        update(BusinessProfile)
+        .where(BusinessProfile.user_id == owner.id)
+        .values(tested_revision=bot.publication_revision)
+    )
+    await db.flush()
+    result = await owner_profile(db, owner, bot)
+    await db.commit()
+    return result
+
+
+async def preview_target(
+    db: AsyncSession, owner: User, draft_id: uuid.UUID | None = None
+) -> HostedTarget:
     bot = await owner_bot(db, owner)
-    sources = await ready_sources(db, bot)
+    sources = (
+        await checked_draft(db, bot, owner, draft_id, lock=False)
+        if draft_id
+        else await ready_sources(db, bot)
+    )
     if not sources:
         raise AppException("Select a ready document to preview your chatbot.", 422)
-    return HostedTarget(bot, owner, tuple(sources), True, owner.email)
+    return HostedTarget(
+        bot, owner, tuple(sources), True, owner.email, draft_id=draft_id
+    )
 
 
 @owner_router.post("/preview")
-async def start_preview(db: Database, owner: Owner):
-    target = await preview_target(db, owner)
+async def start_preview(db: Database, owner: Owner, data: PreviewRequest | None = None):
+    target = await preview_target(db, owner, data.draft_id if data else None)
     return {
         **public_profile(target.bot, target.owner),
         "session": await open_session(target),
@@ -237,8 +409,10 @@ async def start_preview(db: Database, owner: Owner):
 
 
 @owner_router.post("/preview/chat")
-async def preview_chat(data: Question, request: Request, db: Database, owner: Owner):
-    target = await preview_target(db, owner)
+async def preview_chat(
+    data: PreviewQuestion, request: Request, db: Database, owner: Owner
+):
+    target = await preview_target(db, owner, data.draft_id)
     return await chat_response(request, data, db, target)
 
 
@@ -350,7 +524,11 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                         query = (
                             f"{question}\n{previous}"[:750] if previous else question
                         )
-                        scope = PublishedBotScope(owner.id, target.bot.id)
+                        scope = (
+                            PrivateDocumentScope(owner.id, target.sources)
+                            if target.draft_id
+                            else PublishedBotScope(owner.id, target.bot.id)
+                        )
                         chunks = await rank_chunks(db, query, scope)
                     if chunks:
                         yield {"type": "progress", "stage": "writing"}
@@ -361,7 +539,7 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                         public_profile(target.bot)["fallback_message"],
                     )
             if target.preview:
-                current = await preview_target(db, owner)
+                current = await preview_target(db, owner, target.draft_id)
             elif target.widget_origin:
                 current = await public_target(
                     db,
@@ -382,7 +560,11 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                         {"role": "assistant", "content": answer.text},
                     ]
                 )
-        if target.preview and answer.status == "answered":
+        if target.draft_id and answer.status == "answered":
+            locked = await owner_bot(db, owner, lock=True)
+            await checked_draft(db, locked, owner, target.draft_id)
+            locked.source_draft = {**locked.source_draft, "tested": True}
+        elif target.preview and answer.status == "answered":
             await db.execute(
                 update(BusinessProfile)
                 .where(BusinessProfile.user_id == owner.id)
@@ -456,7 +638,12 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
 
 @owner_router.get("/questions")
 async def list_questions(
-    db: Database, owner: Owner, offset: Annotated[int, Query(ge=0)] = 0
+    db: Database,
+    owner: Owner,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    q: str = "",
+    status: str = "all",
+    days: Annotated[int, Query(ge=1, le=7)] = 7,
 ):
     bot = await owner_bot(db, owner)
     rows = (
@@ -464,7 +651,15 @@ async def list_questions(
             select(VisitorQuestion)
             .where(
                 VisitorQuestion.bot_id == bot.id,
-                VisitorQuestion.created_at >= inbox_cutoff(),
+                VisitorQuestion.created_at
+                >= max(inbox_cutoff(), datetime.now(UTC) - timedelta(days=days)),
+                VisitorQuestion.question.icontains(q.strip(), autoescape=True),
+                {
+                    "pending": VisitorQuestion.needs_follow_up,
+                    "unanswered": ~VisitorQuestion.answered,
+                    "answered": VisitorQuestion.answered,
+                    "negative": VisitorQuestion.feedback_helpful.is_(False),
+                }.get(status, True),
             )
             .order_by(VisitorQuestion.created_at.desc(), VisitorQuestion.id.desc())
             .offset(offset)

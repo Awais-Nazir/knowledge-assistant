@@ -214,6 +214,389 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(published.status_code, 200, published.text)
         return published.json()["hosted_slug"]
 
+    async def test_private_draft_and_version_checks(self):
+        await self.publish()
+        path = "/api/v1/bot"
+        current = (await self.http.get(path)).json()
+        base = {"revision": current["revision"]}
+        for invalid in (self.foreign, self.unready):
+            r = await self.http.put(
+                path + "/draft", json={**base, "source_ids": [str(invalid)]}
+            )
+            self.assertEqual(r.status_code, 409, r.text)
+        r = await self.http.put(
+            path + "/draft", json={**base, "source_ids": [str(self.private)]}
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        version = {**base, "draft_id": r.json()["draft"]["id"]}
+        self.assertEqual(r.json()["source_ids"], [str(self.public)])
+        self.assertEqual(
+            (await self.http.post(path + "/draft/apply", json=version)).status_code, 422
+        )
+        result = await self.http.post(path + "/preview", json=version)
+        self.rank.side_effect = None
+        self.rank.return_value = [
+            RetrievedChunk(uuid4(), self.private, "The clinic opens at 9 AM.", {}, 1.0)
+        ]
+        reply = await self.http.post(
+            path + "/preview/chat",
+            json={
+                **version,
+                "session": result.json()["session"],
+                "message": "When do you open?",
+            },
+        )
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(self.rank.call_args.args[2].document_ids, (self.private,))
+        self.assertEqual(
+            (await self.http.get(path)).json()["source_ids"], [str(self.public)]
+        )
+        applied = await self.http.post(path + "/draft/apply", json=version)
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.assertEqual(applied.json()["source_ids"], [str(self.private)])
+        self.assertEqual(
+            (await self.http.post(path + "/draft/apply", json=version)).status_code, 409
+        )
+
+    async def test_old_inquiry_stays_searchable(self):
+        from datetime import UTC, datetime, timedelta
+
+        from app.models.hosted import VisitorLead
+
+        now = datetime.now(UTC)
+        async with self.sessions.begin() as db:
+            for i in range(106):
+                db.add(
+                    VisitorLead(
+                        bot_id=self.bot,
+                        session_hash=str(i),
+                        name="Visitor " + str(i),
+                        consented_at=now,
+                        created_at=now - timedelta(minutes=i),
+                        needs_follow_up=i >= 100,
+                        expires_at=now + timedelta(days=1)
+                        if i != 105
+                        else now - timedelta(seconds=1),
+                    )
+                )
+        url = "/api/v1/bot/inbox"
+        result = (await self.http.get(url + "?status=pending")).json()
+        self.assertEqual(
+            (result["total"], result["pending"], len(result["items"])), (105, 5, 5)
+        )
+        self.assertEqual(
+            (await self.http.get(url + "?q=visitor%20104")).json()["matched"], 1
+        )
+        self.assertEqual(
+            (await self.http.get(url + "?offset=100")).json()["matched"], 105
+        )
+
+        key = result["items"][0]["id"]
+        action = "/api/v1/bot/leads/" + key + "/follow-up"
+        details = {
+            "owner_note": "Confidential",
+            "needs_follow_up": True,
+            "stage": "waiting",
+        }
+        invalid = await self.http.put(
+            action, json={**details, "remind_at": (now + timedelta(days=2)).isoformat()}
+        )
+        self.assertEqual(invalid.status_code, 422)
+        valid = await self.http.put(
+            action,
+            json={**details, "remind_at": (now + timedelta(hours=2)).isoformat()},
+        )
+        self.assertEqual(valid.status_code, 200, valid.text)
+        self.assertEqual(
+            (await self.http.get(url + "?status=waiting")).json()["matched"], 1
+        )
+        csv = "/api/v1/bot/inquiries.csv?scope="
+        export = await self.http.get(csv + "leads&ids=" + key)
+        self.assertIn("Visitor 100", export.text)
+        self.assertNotIn("Visitor 101", export.text)
+        self.assertNotIn("Confidential", export.text)
+        self.assertNotIn("Visitor 100", (await self.http.get(csv + "questions")).text)
+
+    async def test_pause_all_sources(self):
+        await self.publish()
+        path = "/api/v1/bot"
+        rev = (await self.http.get(path)).json()["revision"]
+        data = {"revision": rev, "confirm_pause": False}
+        self.assertEqual(
+            (await self.http.post(path + "/draft/pause", json=data)).status_code, 422
+        )
+        data["confirm_pause"] = True
+        result = await self.http.post(path + "/draft/pause", json=data)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["source_ids"], [])
+        self.assertFalse(result.json()["enabled"])
+        self.assertIn(str(self.public), result.json()["history"][0]["sources"])
+        self.assertEqual(
+            (await self.http.post(path + "/draft/pause", json=data)).status_code, 409
+        )
+
+    async def test_bulk_categories_and_live_deletion(self):
+        await self.publish()
+        url = "/api/v1/documents/"
+        current = (await self.http.get("/api/v1/bot")).json()
+        draft = (
+            await self.http.put(
+                "/api/v1/bot/draft",
+                json={
+                    "revision": current["revision"],
+                    "source_ids": [str(self.private)],
+                },
+            )
+        ).json()["draft"]
+        denied = await self.http.put(
+            url + "category", json={"ids": [str(self.foreign)], "category": "Fees"}
+        )
+        self.assertEqual(denied.status_code, 409)
+        result = await self.http.put(
+            url + "category",
+            json={"ids": [str(self.public), str(self.private)], "category": "Fees"},
+        )
+        self.assertEqual(result.json(), {"updated": 2})
+        preview = await self.http.post(
+            "/api/v1/bot/preview", json={"draft_id": draft["id"]}
+        )
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(
+            (await self.http.delete(url + str(self.public))).status_code, 409
+        )
+
+    async def test_owner_booking_changes(self):
+        path = "/api/v1/bot/appointments"
+        start = datetime.now(UTC) + timedelta(days=1)
+        result = await self.http.post(
+            path, json={"starts_at": start.isoformat(), "count": 2, "weeks": 3}
+        )
+        self.assertEqual(result.json(), {"added": 6})
+        slots = (await self.http.get(path)).json()
+        from uuid import UUID
+
+        from app.models.hosted import Appointment
+
+        async with self.sessions.begin() as db:
+            slot = await db.get(Appointment, UUID(slots[0]["id"]))
+            slot.email = "owner@example.com"
+            slot.session_key = "booking-" + str(uuid4())
+            slot.owner_note = "Private note"
+        url = path + "/" + slots[0]["id"]
+        change = {"expected": start.isoformat(), "move_to": slots[1]["starts_at"]}
+        self.assertEqual((await self.http.patch(url, json=change)).status_code, 409)
+        change["move_to"] = (start + timedelta(days=2)).isoformat()
+        self.assertEqual((await self.http.patch(url, json=change)).status_code, 200)
+        self.assertEqual((await self.http.patch(url, json=change)).status_code, 409)
+        res = await self.http.patch(
+            url,
+            json={
+                "expected": change["move_to"],
+                "outcome": "cancelled",
+                "cancellation_reason": "Unavailable",
+            },
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+
+        reopened = {"starts_at": change["move_to"], "count": 1}
+        self.assertEqual((await self.http.post(path, json=reopened)).status_code, 201)
+        self.assertEqual((await self.http.post(path, json=reopened)).status_code, 409)
+        async with self.sessions.begin() as db:
+            old = await db.get(Appointment, UUID(slots[0]["id"]))
+            self.assertIsNone(old.session_key)
+            self.assertEqual(old.owner_note, "Private note")
+            self.assertEqual(old.cancellation_reason, "Unavailable")
+
+    async def test_contact_changes_require_new_consent(self):
+        path = "/api/v1/business"
+        profile = {
+            "industry": "services",
+            "name": "Example",
+            "contact_email": "first@example.com",
+            "phone": "+12345678901",
+            "booking_zone": "Europe/London",
+        }
+        r = await self.http.put(path, json=profile)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["booking_zone"], "Europe/London")
+        settings = await self.http.put(
+            path + "/follow-up",
+            json={
+                "capture_leads": True,
+                "show_contacts": True,
+                "public_fields": ["email"],
+            },
+        )
+        self.assertEqual(settings.json()["contacts"], {"email": "first@example.com"})
+        r = await self.http.put(
+            path, json={**profile, "contact_email": "new@example.com"}
+        )
+        self.assertEqual(r.json()["public_contacts"], {})
+        stale = await self.http.put(
+            path + "/follow-up",
+            json={
+                "capture_leads": True,
+                "show_contacts": True,
+                "public_fields": ["email"],
+                "contact_preview": {"email": "first@example.com"},
+            },
+        )
+        self.assertEqual(stale.status_code, 409)
+        self.assertFalse((await self.http.get(path + "/follow-up")).json()["contacts"])
+
+    async def test_whatsapp_signup(self):
+        import hashlib
+        import hmac
+        import time
+
+        from cryptography.fernet import Fernet
+        from pydantic import SecretStr
+
+        from app.models.bot import WhatsAppLink
+        from app.services.whatsapp import READY
+        from app.workers import whatsapp_tasks as tasks
+
+        await self.publish()
+        path = "/api/v1/bot/whatsapp"
+        phone = "12345678901"
+        waba = "34567890123"
+        self.enterContext(
+            patch.multiple(
+                settings,
+                WHATSAPP_APP_SECRET=SecretStr("secret"),
+                WHATSAPP_TOKEN_KEY=SecretStr(Fernet.generate_key().decode()),
+                WHATSAPP_VERIFY_TOKEN=SecretStr("verify"),
+                WHATSAPP_APP_ID="123456",
+                WHATSAPP_CONFIG_ID="456789",
+                WHATSAPP_NUMBERS=SecretStr("{}"),
+            )
+        )
+        self.enterContext(patch.object(tasks, "AsyncSessionLocal", self.sessions))
+        send = self.enterContext(patch.object(tasks, "send"))
+        self.enterContext(
+            patch(
+                "app.api.routers.whatsapp.display_number", return_value="+923001111111"
+            )
+        )
+        sync = []
+
+        async def graph(method, edge, token=None, **kwargs):
+            if edge == "oauth/access_token":
+                return {"access_token": "private-business-token"}
+            self.assertEqual(token, "private-business-token")
+            if edge == waba + "/phone_numbers":
+                return {
+                    "data": [
+                        dict(
+                            id=phone,
+                            display_phone_number="+923001111111",
+                            is_on_biz_app=True,
+                            platform_type="CLOUD_API",
+                        )
+                    ]
+                }
+            if edge == phone + "/smb_app_data":
+                sync.append(kwargs["json"]["sync_type"])
+                if len(sync) == 2:
+                    raise AppException("retry", 502)
+                return {"request_id": sync[-1]}
+            self.assertEqual(edge, waba + "/subscribed_apps")
+            return {"success": True}
+
+        self.enterContext(patch("app.services.whatsapp_signup.call", side_effect=graph))
+        self.enterContext(patch("app.api.routers.whatsapp.call", side_effect=graph))
+        other = {"test-role": "other"}
+
+        async def payload(headers=None):
+            nonce = (await self.http.post(path + "/start", headers=headers)).json()[
+                "nonce"
+            ]
+            return dict(nonce=nonce, code="test", waba=waba, coexist=True)
+
+        data = await payload()
+
+        async def finish(data, headers=None):
+            return (
+                await self.http.post(path + "/connect", json=data, headers=headers)
+            ).status_code
+
+        self.assertEqual(await finish(data, other), 409)
+        self.assertEqual(await finish(dict(await payload(), phone="987654321")), 422)
+        self.assertEqual(await finish(data), 502)
+        self.assertTrue((await self.http.get(path)).json()["incomplete"])
+        self.assertEqual(await finish(data), 409)
+        self.assertEqual(await finish(await payload()), 200)
+        self.assertEqual(await finish(await payload(other), other), 409)
+        self.assertEqual(sync, ["smb_app_state_sync", "history", "history"])
+        result = await self.http.put(path, json={"enabled": True})
+        self.assertTrue(result.json()["linked"])
+        self.assertNotIn("private-business-token", result.text)
+        async with self.sessions() as db:
+            link = await db.get(WhatsAppLink, UUID(result.json()["workspace"]))
+            self.assertNotIn("private-business-token", link.ciphertext)
+        redis = await self.enterAsyncContext(
+            Redis.from_url(TEST_REDIS, decode_responses=True)
+        )
+
+        async def event(field="messages", account=waba, mid=None):
+            echo = field == "smb_message_echoes"
+            msg = {
+                "id": mid or str(uuid4()),
+                "type": "text",
+                "timestamp": str(int(time.time())),
+                "text": {"body": "Hello"},
+                "to" if echo else "from": "923001234567",
+            }
+            value = {
+                "metadata": {"phone_number_id": phone},
+                "message_echoes" if echo else "messages": [msg],
+            }
+            if field == "history":
+                value["history"] = [{"metadata": {"progress": 100}}]
+            if field == "account_update":
+                value = {"event": "PARTNER_REMOVED", "waba_info": {"waba_id": waba}}
+            body = json.dumps(
+                {
+                    "object": "whatsapp_business_account",
+                    "entry": [
+                        {"id": account, "changes": [{"field": field, "value": value}]}
+                    ],
+                }
+            ).encode()
+            signature = (
+                "sha256=" + hmac.new(b"secret", body, hashlib.sha256).hexdigest()
+            )
+            response = await self.http.post(
+                "/api/v1/webhooks/whatsapp",
+                content=body,
+                headers={"x-hub-signature-256": signature},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        await event(account="9999999")
+        await event("history")
+        self.assertEqual((await self.http.get(path)).json()["sync_progress"], 100)
+        self.assertEqual(await redis.zcard(READY), 0)
+        await event()
+        (chat,) = await redis.zrange(READY, 0, -1)
+        await tasks.process_chat(redis, chat)
+        self.assertEqual(send.await_count, 1)
+        await event()
+        echo_id = str(uuid4())
+        for _ in range(2):
+            await event("smb_message_echoes", mid=echo_id)
+        await tasks.process_chat(redis, chat)
+        await event()
+        self.assertEqual(await redis.zcard(READY), 0)
+        self.assertEqual(send.await_count, 1)
+        self.assertEqual(len((await self.http.get(path)).json()["staff"]), 1)
+        self.assertTrue((await self.http.delete(path)).json()["unsubscribed"])
+        self.assertFalse((await self.http.get(path)).json()["configured"])
+
+        self.assertEqual(await finish(await payload()), 200)
+        await event("account_update", account="999999")
+        self.assertFalse((await self.http.get(path)).json()["configured"])
+
     async def test_whatsapp_receptionist(self):
         import hashlib
         import hmac
@@ -831,7 +1214,23 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         slug = await self.publish()
         session = await self.visitor(slug)
         self.assertEqual((await self.ask(slug, session, "Hours?")).status_code, 200)
-        self.assertEqual((await self.settings([self.private])).status_code, 200)
+        self.assertEqual((await self.settings([self.private])).status_code, 409)
+        path = "/api/v1/bot"
+        current = (await self.http.get(path)).json()
+        draft = await self.http.put(
+            path + "/draft",
+            json={"revision": current["revision"], "source_ids": [str(self.private)]},
+        )
+        version = {
+            "revision": current["revision"],
+            "draft_id": draft.json()["draft"]["id"],
+        }
+        async with self.sessions.begin() as db:
+            bot = await db.get(Bot, self.bot)
+            bot.source_draft = {**bot.source_draft, "tested": True}
+        self.assertEqual(
+            (await self.http.post(path + "/draft/apply", json=version)).status_code, 200
+        )
         self.assertEqual(
             (await self.ask(slug, session, "Repeat that")).status_code, 409
         )

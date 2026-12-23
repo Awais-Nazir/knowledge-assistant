@@ -203,6 +203,9 @@ class BusinessKnowledgeTests(IsolatedAsyncioTestCase):
             "kind": "correction",
             "revision": source["updated_at"],
         }
+        blocked = await self.http.put("/api/v1/knowledge/" + source_id, json=edit)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        edit["confirm_unpublish"] = True
         reply = await self.http.put("/api/v1/knowledge/" + source_id, json=edit)
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertEqual(reply.json()["status"], "PENDING")

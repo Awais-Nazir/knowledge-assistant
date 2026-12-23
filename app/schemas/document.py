@@ -8,6 +8,7 @@ from app.models.document import DocumentStatus
 
 class DocumentResponse(BaseModel):
     id: uuid.UUID
+    category: str | None = None
     filename: str
     original_name: str
     mime_type: str

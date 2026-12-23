@@ -48,6 +48,7 @@ class ProfileInput(BaseModel):
     languages: list[Literal["en", "ur", "roman-ur"]] | None = Field(
         default=None, min_length=1, max_length=3
     )
+    booking_zone: str | None = Field(default=None, max_length=64)
     time_zone: str | None = Field(default=None, max_length=64)
 
     @field_validator("name", mode="before")
@@ -98,7 +99,7 @@ class ProfileInput(BaseModel):
     def unique_languages(cls, value):
         return list(dict.fromkeys(value)) if value else value
 
-    @field_validator("time_zone")
+    @field_validator("time_zone", "booking_zone")
     @classmethod
     def valid_zone(cls, value):
         if value is None:
@@ -144,6 +145,8 @@ async def setup_status(db, owner):
                 "languages",
             )
         },
+        "public_contacts": (bot.handoff_contacts or {}) if bot else {},
+        "booking_zone": (bot.booking_zone if bot else None) or owner.time_zone,
         "time_zone": owner.time_zone,
         "setup": {
             "business_saved": profile is not None,
@@ -180,7 +183,9 @@ async def save_business(
     profile = await db.get(BusinessProfile, owner.id)
     # Retain legacy input compatibility, but business edits cannot change billing
     # window timing. The authenticated account timezone remains server-owned.
-    values = data.model_dump(exclude={"time_zone", "languages"}, exclude_unset=True)
+    values = data.model_dump(
+        exclude={"time_zone", "languages", "booking_zone"}, exclude_unset=True
+    )
     if data.languages is not None:
         values["languages"] = data.languages
     if "contact_email" in data.model_fields_set or profile is None:
@@ -201,8 +206,25 @@ async def save_business(
     else:
         for field, value in values.items():
             setattr(profile, field, value)
+    bot = await db.scalar(select(Bot).where(Bot.user_id == owner.id).with_for_update())
+    if bot and data.booking_zone:
+        bot.booking_zone = data.booking_zone
+    if bot and bot.handoff_contacts:
+        # A changed number or address must be explicitly shared again.
+        saved = {
+            "email": profile.contact_email,
+            "phone": profile.phone,
+            "whatsapp": profile.whatsapp,
+        }
+        bot.handoff_contacts = {
+            key: value
+            for key, value in bot.handoff_contacts.items()
+            if saved.get(key) == value
+        }
+    await db.flush()
+    state = await setup_status(db, owner)
     await db.commit()
-    return await setup_status(db, owner)
+    return state
 
 
 @router.post("/complete")
