@@ -990,9 +990,22 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         payload = {
             "origin": approved,
             "session": session.json()["session"],
-            "message": "Hours?",
+            "message": "Hey, what are your hours?",
         }
         await self.http.put("/api/v1/bot/hosted-link", json={"enabled": False})
+        for message in ("hey", "HEY??", "Hi there!", "Thanks!"):
+            response = await self.http.post(
+                base + "/chat",
+                json={**payload, "message": message},
+                headers={"origin": frontend, "accept": "text/event-stream"},
+            )
+            events = stream_events(response)
+            self.assertEqual([event["type"] for event in events], ["reply"])
+            self.assertTrue(events[0]["reply"]["answered"])
+            self.assertIsNone(events[0]["reply"]["question_id"])
+        self.assertEqual(
+            (await self.http.get("/api/v1/usage")).json()["messages"]["used"], 0
+        )
         answer = await self.http.post(
             base + "/chat",
             json=payload,

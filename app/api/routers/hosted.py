@@ -483,6 +483,18 @@ async def chat_response(
     )
 
 
+def social_reply(message: str) -> str | None:
+    """Only standalone courtesies bypass retrieval. Keep mixed questions intact."""
+    text = message.casefold().strip(" \t\r\n!.,?")
+    if re.fullmatch(
+        r"(?:hi+|hey+|hello+|howdy)(?: there)?|good (?:morning|afternoon|evening)", text
+    ):
+        return "Hey! What would you like to know?"
+    if text in {"thanks", "thank you", "thanks a lot", "thank you so much"}:
+        return "You're welcome!"
+    return None
+
+
 async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
     key = target.session_key(data.session)
     await rate_limit("folio:hosted:turns", key, 6, 60)
@@ -500,6 +512,19 @@ async def reply_events(data: Question, db: AsyncSession, target: HostedTarget):
                     settings.HOSTED_BOT_HOURLY_LIMIT,
                     3600,
                 )
+            # Keep session and abuse checks, but don't bill, log or mark a draft
+            # tested for a courtesy that never consults the business's sources.
+            if greeting := social_reply(data.message):
+                yield {
+                    "type": "reply",
+                    "reply": {
+                        "question_id": None,
+                        "answer": greeting,
+                        "answered": True,
+                        "sources": [],
+                    },
+                }
+                return
             if owner.billing_enabled:
                 await db.commit()
             reservation = (
