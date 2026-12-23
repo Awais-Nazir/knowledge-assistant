@@ -214,6 +214,20 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(published.status_code, 200, published.text)
         return published.json()["hosted_slug"]
 
+    async def test_public_control_cannot_be_removed(self):
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+
+        async with self.sessions.begin() as db:
+            for statement in (
+                "DELETE FROM public_bot_control",
+                "TRUNCATE public_bot_control",
+            ):
+                with self.assertRaises(IntegrityError):
+                    async with db.begin_nested():
+                        await db.execute(text(statement))
+            self.assertFalse((await db.get(PublicBotControl, 1)).paused)
+
     async def test_private_draft_and_version_checks(self):
         await self.publish()
         path = "/api/v1/bot"
@@ -1241,6 +1255,11 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             "/api/v1/admin/public-bots", json={"paused": True}, headers=admin
         )
         self.assertTrue(paused.json()["paused"])
+        profile = (await self.http.get("/api/v1/bot")).json()
+        self.assertTrue(profile["paused"])
+        self.assertEqual(profile["pause_reason"], "admin")
+        blocked = await self.http.put("/api/v1/bot/hosted-link", json={"enabled": True})
+        self.assertEqual(blocked.status_code, 409)
         self.assertEqual(
             (
                 await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
@@ -1250,6 +1269,9 @@ class HostedChatTests(IsolatedAsyncioTestCase):
         await self.http.put(
             "/api/v1/admin/public-bots", json={"paused": False}, headers=admin
         )
+        profile = (await self.http.get("/api/v1/bot")).json()
+        self.assertFalse(profile["paused"])
+        self.assertIsNone(profile["pause_reason"])
         before_pause = await self.visitor(slug)
         disabled = await self.http.put(
             "/api/v1/bot/hosted-link", json={"enabled": False}

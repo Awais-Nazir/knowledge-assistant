@@ -41,8 +41,32 @@ def session_expired() -> AppException:
     )
 
 
+async def publication_pause_reason(
+    db: AsyncSession, *, lock: bool = False
+) -> str | None:
+    query = select(PublicBotControl.paused).where(PublicBotControl.id == 1)
+    paused = await db.scalar(query.with_for_update(read=True) if lock else query)
+    if paused is None:
+        return "unavailable"
+    return "admin" if paused else None
+
+
 async def public_bots_paused(db: AsyncSession) -> bool:
-    return (await db.scalar(select(PublicBotControl.paused))) is not False
+    return await publication_pause_reason(db) is not None
+
+
+async def require_publishing(db: AsyncSession) -> None:
+    reason = await publication_pause_reason(db, lock=True)
+    if reason == "unavailable":
+        raise AppException(
+            "Folio could not verify publishing settings. Please contact support.", 503
+        )
+    if reason:
+        raise AppException(
+            "A Folio administrator paused public chat for all workspaces. "
+            "Try again after publishing resumes.",
+            409,
+        )
 
 
 async def ready_sources(db: AsyncSession, bot: Bot) -> list[uuid.UUID]:

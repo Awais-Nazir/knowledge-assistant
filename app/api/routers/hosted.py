@@ -45,8 +45,10 @@ from app.services.hosted_chat import (
     public_bots_paused,
     public_profile,
     public_target,
+    publication_pause_reason,
     publisher_eligible,
     ready_sources,
+    require_publishing,
     session_expired,
     session_history,
     verify_publisher,
@@ -121,6 +123,7 @@ async def owner_bot(db: AsyncSession, owner: User, *, lock: bool = False) -> Bot
 
 
 async def owner_profile(db: AsyncSession, owner: User, bot: Bot) -> dict:
+    pause_reason = await publication_pause_reason(db)
     return {
         **public_profile(bot, owner),
         "source_ids": await ready_sources(db, bot),
@@ -131,7 +134,8 @@ async def owner_profile(db: AsyncSession, owner: User, bot: Bot) -> dict:
         "whatsapp_enabled": bool(bot.whatsapp_phone_id and bot.hosted_link_enabled),
         "hosted_slug": bot.hosted_slug,
         "enabled": bot.is_enabled and bot.hosted_link_enabled,
-        "paused": await public_bots_paused(db),
+        "paused": pause_reason is not None,
+        "pause_reason": pause_reason,
         "revision": bot.publication_revision,
         "can_publish": publisher_eligible(owner) and not activation_pending(owner),
         "activation_pending": activation_pending(owner),
@@ -195,6 +199,7 @@ async def save_settings(data: BotSettings, db: Database, owner: Owner):
 @owner_router.put("/hosted-link")
 async def set_hosted_link(data: PublishRequest, db: Database, owner: Owner):
     if data.enabled:
+        await require_publishing(db)
         await verify_publisher(owner)
     bot = await owner_bot(db, owner, lock=True)
     if data.enabled and not await ready_sources(db, bot):

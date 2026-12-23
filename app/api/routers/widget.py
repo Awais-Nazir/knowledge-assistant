@@ -17,6 +17,7 @@ from app.services.hosted_chat import (
     public_profile,
     public_target,
     ready_sources,
+    require_publishing,
     unavailable,
     verify_publisher,
 )
@@ -78,6 +79,7 @@ async def save_widget_settings(data: WidgetSettings, db: Database, owner: Owner)
             raise AppException(
                 "Enter your website address before enabling the bubble.", 422
             )
+        await require_publishing(db)
         await verify_publisher(owner)
     bot = await owner_bot(db, owner, lock=True)
     if bot.widget_revision != data.revision:
