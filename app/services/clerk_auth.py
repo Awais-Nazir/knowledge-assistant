@@ -1,8 +1,9 @@
+from __future__ import annotations
+
 from functools import lru_cache
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from clerk_backend_api import AuthenticateRequestOptions, Clerk
-from clerk_backend_api.models import ClerkBaseError
 from fastapi import Request
 from httpx import HTTPError
 from sqlalchemy import select, update
@@ -14,13 +15,20 @@ from app.core.exceptions import AppException, AuthenticationError
 from app.models.bot import Bot
 from app.models.user import User
 
+if TYPE_CHECKING:
+    from clerk_backend_api import Clerk
+
 
 @lru_cache(maxsize=1)
 def clerk_client() -> Clerk:
+    from clerk_backend_api import Clerk
+
     return Clerk(bearer_auth=settings.CLERK_SECRET_KEY.get_secret_value())
 
 
 async def verified_clerk_profile(subject: str):
+    from clerk_backend_api.models import ClerkBaseError
+
     try:
         profile = await clerk_client().users.get_async(user_id=subject, timeout_ms=5000)
     except ClerkBaseError as exc:
@@ -63,6 +71,8 @@ async def verified_clerk_profile(subject: str):
 
 
 async def get_clerk_user(request: Request, db: AsyncSession) -> User:
+    from clerk_backend_api import AuthenticateRequestOptions
+
     client = clerk_client()
     state = await client.authenticate_request_async(
         request,

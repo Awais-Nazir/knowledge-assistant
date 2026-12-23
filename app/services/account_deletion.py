@@ -1,7 +1,6 @@
 import uuid
 from datetime import UTC, datetime
 
-from clerk_backend_api.models import ClerkBaseError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +41,8 @@ async def purge_pending_account(db: AsyncSession, owner_id: uuid.UUID) -> None:
         subject = owner.clerk_user_id
         if settings.AUTH_PROVIDER != "clerk" or not subject:
             raise RuntimeError("Clerk is required for account deletion")
+        from clerk_backend_api.models import ClerkBaseError
+
         try:
             removed = await clerk_client().users.delete_async(
                 user_id=subject, timeout_ms=5000

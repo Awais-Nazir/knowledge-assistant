@@ -880,9 +880,51 @@ class HostedChatTests(IsolatedAsyncioTestCase):
             (await self.http.get(path)).json()[0]["channel"], "widget_chat"
         )
 
+    async def test_owned_public_channels_without_clerk(self):
+        self.enterContext(patch.object(settings, "AUTH_PROVIDER", "owned"))
+        async with self.sessions.begin() as db:
+            owner = await db.get(User, self.owner)
+            owner.clerk_user_id = None
+            owner.email_verified_at = datetime.now(UTC)
+        self.publisher_profile.side_effect = AssertionError("Unexpected Clerk request")
+        await self.check_widget_and_link()
+        self.publisher_profile.assert_not_called()
+
+    async def test_unverified_owned_frame_is_unavailable(self):
+        self.enterContext(patch.object(settings, "AUTH_PROVIDER", "owned"))
+        async with self.sessions.begin() as db:
+            owner = await db.get(User, self.owner)
+            owner.clerk_user_id = None
+            owner.email_verified_at = datetime.now(UTC)
+        slug = await self.publish()
+        path = "/api/v1/bot/widget"
+        profile = (await self.http.get(path)).json()
+        response = await self.http.put(
+            path,
+            json={
+                "website": "https://clinic.example",
+                "enabled": True,
+                "revision": profile["revision"],
+                "accent": "blue",
+                "icon": "chat",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        frame = "/api/v1/hosted/widget/" + profile["public_id"] + "/frame"
+        self.assertEqual((await self.http.get(frame)).status_code, 200)
+        async with self.sessions.begin() as db:
+            owner = await db.get(User, self.owner)
+            owner.email_verified_at = None
+        self.assertEqual((await self.http.get(frame)).status_code, 404)
+        result = await self.http.post("/api/v1/hosted/resolve", json={"slug": slug})
+        self.assertEqual(result.status_code, 404)
+
     async def test_widget_check_in_and_chat_share_scope_and_survive_hosted_link_toggle(
         self,
     ):
+        await self.check_widget_and_link()
+
+    async def check_widget_and_link(self):
         frontend = "https://folio.example"
         approved = "https://www.clinic.example"
         self.enterContext(patch.object(settings, "ALLOWED_ORIGINS", frontend))

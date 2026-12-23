@@ -228,7 +228,7 @@ async def public_target(
     ):
         raise unavailable()
     sources = await ready_sources(db, bot)
-    if not sources or not owner.clerk_user_id:
+    if not sources or not publisher_eligible(owner):
         raise unavailable()
     try:
         email = (

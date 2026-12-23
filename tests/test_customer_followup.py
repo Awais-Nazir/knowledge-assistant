@@ -4,6 +4,7 @@ from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 
 from app.api.routers.followup import csv_cell
+from app.core.config import settings
 from app.models import BotSource
 from app.models.hosted import VisitorLead, VisitorQuestion
 from app.services.hosted_chat import open_session, public_target
@@ -19,6 +20,7 @@ class CustomerFollowupTests(IsolatedAsyncioTestCase):
     ready_faq = fixtures.BusinessKnowledgeTests.ready_faq
 
     async def published_session(self):
+        self.enterContext(patch.object(settings, "AUTH_PROVIDER", "clerk"))
         response = await self.create_faq()
         source = response.json()["id"]
         await self.ready_faq(source)
